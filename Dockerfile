@@ -1,11 +1,15 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26-alpine AS build
+# The build stage runs on the build machine's architecture and cross-compiles
+# (fast multi-arch builds, no QEMU emulation of the Go compiler).
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/syncdoc-server . \
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/syncdoc-server . \
  && mkdir -p /out/data
 
 # Final image: a single static binary, no shell, no OS (~15 MB).
