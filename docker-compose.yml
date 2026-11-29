@@ -1,0 +1,35 @@
+services:
+  syncdoc:
+    build: .
+    image: syncdoc-server:latest
+    container_name: syncdoc
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      # Created on first start only, when no user exists yet.
+      SYNCDOC_ADMIN_USER: ${SYNCDOC_ADMIN_USER:-admin}
+      SYNCDOC_ADMIN_PASSWORD: ${SYNCDOC_ADMIN_PASSWORD:?set SYNCDOC_ADMIN_PASSWORD in .env}
+      # Public URL, used for share links (optional, guessed from the request otherwise).
+      SYNCDOC_BASE_URL: ${SYNCDOC_BASE_URL:-}
+      SYNCDOC_TRASH_DAYS: ${SYNCDOC_TRASH_DAYS:-30}
+      SYNCDOC_MAX_UPLOAD_MB: ${SYNCDOC_MAX_UPLOAD_MB:-0}
+
+  # Optional HTTPS with automatic Let's Encrypt certificates:
+  #   docker compose --profile https up -d   (set SYNCDOC_DOMAIN in .env)
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    command: caddy reverse-proxy --from ${SYNCDOC_DOMAIN:-localhost} --to syncdoc:8080
+    volumes:
+      - caddy-data:/data
+    depends_on: [syncdoc]
+
+volumes:
+  caddy-data:

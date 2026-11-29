@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SyncDoc</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#6b7280;--line:#e5e7eb;--acc:#2563eb;--danger:#dc2626}
+@media(prefers-color-scheme:dark){:root{--bg:#111318;--card:#1a1d24;--fg:#e8eaf0;--mut:#9aa1ad;--line:#2a2e37;--acc:#60a5fa;--danger:#f87171}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header b{font-size:17px}header .sp{flex:1}
+button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 12px;border-radius:8px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+main{max-width:980px;margin:18px auto;padding:0 14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.crumbs{flex:1;min-width:200px}.crumbs a{color:var(--acc);text-decoration:none;cursor:pointer}.crumbs span{color:var(--mut);margin:0 4px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+td{padding:9px 12px;border-top:1px solid var(--line)}tr:first-child td{border-top:0}
+tr:hover td{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+td.n{width:100%;word-break:break-all}td.n a{color:var(--fg);text-decoration:none;cursor:pointer}
+td.m{color:var(--mut);white-space:nowrap;font-size:13px}td.a{white-space:nowrap;text-align:right}
+td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
+.ico{display:inline-block;width:22px}
+.empty{padding:40px;text-align:center;color:var(--mut)}
+#drop{position:fixed;inset:0;background:color-mix(in srgb,var(--acc) 18%,transparent);border:3px dashed var(--acc);display:none;align-items:center;justify-content:center;font-size:22px;z-index:5}
+#login{max-width:340px;margin:12vh auto;background:var(--card);padding:26px;border:1px solid var(--line);border-radius:14px}
+#login input{width:100%;font:inherit;padding:9px 10px;margin:6px 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#login button{width:100%;padding:9px}.err{color:var(--danger);min-height:1.4em}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:8px;display:none;z-index:6}
+.prog{height:3px;background:var(--acc);position:fixed;top:0;left:0;width:0;z-index:9;transition:width .2s}
+</style>
+</head>
+<body>
+<div class="prog" id="prog"></div>
+<div id="login" hidden>
+  <h2 style="margin-top:0">SyncDoc</h2>
+  <form id="lf">
+    <label>Utilisateur<input id="lu" autocomplete="username" required autofocus></label>
+    <label>Mot de passe<input id="lp" type="password" autocomplete="current-password" required></label>
+    <div class="err" id="le"></div>
+    <button class="pri">Se connecter</button>
+  </form>
+</div>
+<div id="app" hidden>
+  <header><b>☁ SyncDoc</b><span class="sp"></span><span id="usage" style="color:var(--mut);font-size:13px"></span><button id="logout">Déconnexion</button></header>
+  <main>
+    <div class="bar">
+      <div class="crumbs" id="crumbs"></div>
+      <button id="mk">＋ Dossier</button>
+      <button class="pri" id="up">⇪ Envoyer</button>
+      <input type="file" id="file" multiple hidden>
+    </div>
+    <table id="list"></table>
+  </main>
+</div>
+<div id="drop">Déposez les fichiers pour les envoyer</div>
+<div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+let cwd='';
+const H={'X-SyncDoc-Web':'1'};
+const enc=p=>p.split('/').map(encodeURIComponent).join('/');
+const join=(a,b)=>a?a+'/'+b:b;
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2600)}
+function size(n){if(n<1024)return n+' o';const u=['Ko','Mo','Go','To'];let i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(n<10?1:0)+' '+u[i]}
+function when(ms){const d=new Date(ms);return d.toLocaleDateString()+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
+function icon(e){if(e.dir)return'📁';const x=e.path.split('.').pop().toLowerCase();
+ if(['jpg','jpeg','png','gif','webp','heic','svg'].includes(x))return'🖼';if(['mp4','mov','mkv','avi','webm'].includes(x))return'🎞';
+ if(['mp3','wav','flac','ogg','m4a'].includes(x))return'🎵';if(x==='pdf')return'📕';if(['zip','7z','rar','gz','tar'].includes(x))return'🗜';return'📄'}
+async function api(method,url,body){
+ const o={method,headers:{...H}};if(body!==undefined){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body)}
+ const r=await fetch(url,o);if(r.status===401){show(false);throw new Error('auth')}
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.statusText);return j}
+function show(logged){$('#login').hidden=logged;$('#app').hidden=!logged}
+async function load(){
+ let j;try{j=await api('GET','/api/list?path='+encodeURIComponent(cwd))}catch(e){if(e.message!=='auth'){cwd='';toast(e.message)}return}
+ show(true);
+ const c=$('#crumbs');let acc='';c.innerHTML='<a data-p="">Accueil</a>';
+ for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);c.innerHTML+='<span>›</span><a data-p="'+esc(acc)+'">'+esc(part)+'</a>'}
+ const t=$('#list');
+ if(!j.entries.length){t.innerHTML='<tr><td class="empty">Dossier vide — glissez des fichiers ici</td></tr>';return}
+ t.innerHTML=j.entries.map(e=>{const name=e.path.split('/').pop();return '<tr data-p="'+esc(e.path)+'" data-d="'+(e.dir?1:0)+'">'+
+  '<td class="n"><a><span class="ico">'+icon(e)+'</span>'+esc(name)+'</a></td>'+
+  '<td class="m">'+(e.dir?'':size(e.size))+'</td><td class="m">'+when(e.mtime)+'</td>'+
+  '<td class="a">'+(e.dir?'':'<button data-a="dl" title="Télécharger">⇩</button><button data-a="share" title="Lien de partage">🔗</button>')+
+  '<button data-a="mv" title="Renommer / déplacer">✎</button><button data-a="rm" title="Supprimer">🗑</button></td></tr>'}).join('')}
+$('#crumbs').onclick=e=>{if(e.target.dataset.p!==undefined){cwd=e.target.dataset.p;load()}};
+$('#list').onclick=async e=>{
+ const tr=e.target.closest('tr');if(!tr||!tr.dataset.p)return;const p=tr.dataset.p,dir=tr.dataset.d==='1',a=e.target.dataset.a;
+ try{
+  if(!a){if(e.target.closest('a')){if(dir){cwd=p;load()}else window.open('/api/files/'+enc(p),'_blank')}return}
+  if(a==='dl'){location.href='/api/files/'+enc(p)+'?dl=1'}
+  if(a==='rm'&&confirm('Supprimer « '+p.split('/').pop()+' » ?')){await api('DELETE','/api/files/'+enc(p));toast('Supprimé');load()}
+  if(a==='mv'){const to=prompt('Nouveau chemin',p);if(to&&to!==p){await api('POST','/api/move',{from:p,to});load()}}
+  if(a==='share'){const s=await api('POST','/api/shares',{path:p});try{await navigator.clipboard.writeText(s.url);toast('Lien copié')}catch{prompt('Lien de partage',s.url)}}
+ }catch(err){if(err.message!=='auth')toast(err.message)}};
+$('#mk').onclick=async()=>{const n=prompt('Nom du dossier');if(!n)return;try{await api('POST','/api/mkdir',{path:join(cwd,n)});load()}catch(e){toast(e.message)}};
+$('#up').onclick=()=>$('#file').click();
+$('#file').onchange=e=>{upload([...e.target.files].map(f=>({f,rel:f.name})));e.target.value=''};
+function putFile(path,f,onp){return new Promise((res,rej)=>{const x=new XMLHttpRequest();
+ x.open('PUT','/api/files/'+enc(path)+'?mtime='+(f.lastModified||Date.now()));x.setRequestHeader('X-SyncDoc-Web','1');
+ x.upload.onprogress=ev=>onp(ev.loaded);x.onload=()=>x.status<300?res():rej(new Error((JSON.parse(x.responseText||'{}').error)||x.statusText));
+ x.onerror=()=>rej(new Error('réseau'));x.send(f)})}
+async function upload(items){
+ if(!items.length)return;const total=items.reduce((s,i)=>s+i.f.size,0)||1;let done=0;const pb=$('#prog');
+ for(const it of items){try{await putFile(join(cwd,it.rel),it.f,l=>pb.style.width=((done+l)/total*100)+'%')}catch(e){toast(it.rel+' : '+e.message)}done+=it.f.size}
+ pb.style.width='100%';setTimeout(()=>pb.style.width='0',400);toast(items.length+' fichier(s) envoyé(s)');load()}
+// drag & drop, folders included
+let dragN=0;const drop=$('#drop');
+addEventListener('dragenter',e=>{if($('#app').hidden)return;e.preventDefault();dragN++;drop.style.display='flex'});
+addEventListener('dragleave',()=>{if(--dragN<=0){dragN=0;drop.style.display='none'}});
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',async e=>{e.preventDefault();dragN=0;drop.style.display='none';if($('#app').hidden)return;
+ const out=[];const walk=(en,pre)=>new Promise(r=>{if(en.isFile)en.file(f=>{out.push({f,rel:pre+f.name});r()},r);
+  else if(en.isDirectory){const rd=en.createReader();const all=[];const next=()=>rd.readEntries(async es=>{if(!es.length){for(const c of all)await walk(c,pre+en.name+'/');r()}else{all.push(...es);next()}},r);next()}else r()});
+ const ents=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()).filter(Boolean);
+ if(ents.length){for(const en of ents)await walk(en,'')}else out.push(...[...e.dataTransfer.files].map(f=>({f,rel:f.name})));
+ upload(out)});
+$('#lf').onsubmit=async e=>{e.preventDefault();$('#le').textContent='';
+ try{await api('POST','/api/login',{username:$('#lu').value,password:$('#lp').value,device:'Navigateur',web:true});$('#lp').value='';init()}
+ catch(err){$('#le').textContent=err.message==='auth'?'Identifiants invalides':err.message}};
+$('#logout').onclick=async()=>{await api('POST','/api/logout').catch(()=>{});show(false)};
+async function init(){try{const m=await api('GET','/api/me');$('#usage').textContent=m.username+' · '+size(m.bytes);load()}catch(e){show(false)}}
+init();
+</script>
+</body>
+</html>
