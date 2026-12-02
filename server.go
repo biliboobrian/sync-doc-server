@@ -912,4 +912,3 @@ func (h *Hub) notify(uid string) {
 		delete(h.ch, uid)
 	}
 }
-
