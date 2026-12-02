@@ -5,30 +5,67 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SyncDoc</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#6b7280;--line:#e5e7eb;--acc:#2563eb;--danger:#dc2626}
-@media(prefers-color-scheme:dark){:root{--bg:#111318;--card:#1a1d24;--fg:#e8eaf0;--mut:#9aa1ad;--line:#2a2e37;--acc:#60a5fa;--danger:#f87171}}
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#6b7280;--line:#e5e7eb;--acc:#2563eb;--danger:#dc2626;--warn:#b45309}
+@media(prefers-color-scheme:dark){:root{--bg:#111318;--card:#1a1d24;--fg:#e8eaf0;--mut:#9aa1ad;--line:#2a2e37;--acc:#60a5fa;--danger:#f87171;--warn:#fbbf24}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
-header b{font-size:17px}header .sp{flex:1}
-button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 12px;border-radius:8px;cursor:pointer}
-button:hover{border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
-main{max-width:980px;margin:18px auto;padding:0 14px}
+header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header b{font-size:17px}.sp{flex:1}
+button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 12px;border-radius:8px;cursor:pointer;text-decoration:none}
+button:hover:not(:disabled){border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.45;cursor:default}button.dan{color:var(--danger)}
+main{max-width:1100px;margin:18px auto;padding:0 14px}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
 .crumbs{flex:1;min-width:200px}.crumbs a{color:var(--acc);text-decoration:none;cursor:pointer}.crumbs span{color:var(--mut);margin:0 4px}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-td{padding:9px 12px;border-top:1px solid var(--line)}tr:first-child td{border-top:0}
-tr:hover td{background:color-mix(in srgb,var(--acc) 6%,transparent)}
-td.n{width:100%;word-break:break-all}td.n a{color:var(--fg);text-decoration:none;cursor:pointer}
+.badge{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.badge.ro{color:var(--warn);border-color:var(--warn)}
+table.files{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.files td{padding:7px 12px;border-top:1px solid var(--line)}.files tr:first-child td{border-top:0}
+.files tr:hover td{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+td.n{width:100%;word-break:break-all}td.n a{color:var(--fg);text-decoration:none;cursor:pointer;display:flex;align-items:center;gap:10px}
 td.m{color:var(--mut);white-space:nowrap;font-size:13px}td.a{white-space:nowrap;text-align:right}
 td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
-.ico{display:inline-block;width:22px}
+.ico{display:inline-flex;width:34px;height:34px;align-items:center;justify-content:center;font-size:20px;flex:none;border-radius:6px;overflow:hidden}
+.ico img{width:100%;height:100%;object-fit:cover}
+.lock{font-size:12px;margin-left:4px;opacity:.7}
 .empty{padding:40px;text-align:center;color:var(--mut)}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer;position:relative}
+.card:hover{border-color:var(--acc)}
+.card .th{aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:46px;background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.card .th img,.card .th video{width:100%;height:100%;object-fit:cover;display:block}
+.card .nm{padding:6px 8px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .play{position:absolute;top:calc(50% - 40px);left:calc(50% - 22px);width:44px;height:44px;border-radius:50%;background:#0008;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;pointer-events:none}
 #drop{position:fixed;inset:0;background:color-mix(in srgb,var(--acc) 18%,transparent);border:3px dashed var(--acc);display:none;align-items:center;justify-content:center;font-size:22px;z-index:5}
 #login{max-width:340px;margin:12vh auto;background:var(--card);padding:26px;border:1px solid var(--line);border-radius:14px}
-#login input{width:100%;font:inherit;padding:9px 10px;margin:6px 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
-#login button{width:100%;padding:9px}.err{color:var(--danger);min-height:1.4em}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:8px;display:none;z-index:6}
-.prog{height:3px;background:var(--acc);position:fixed;top:0;left:0;width:0;z-index:9;transition:width .2s}
+input,select{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#login input{width:100%;margin:6px 0 12px}#login button{width:100%;padding:9px}.err{color:var(--danger);min-height:1.4em}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:8px;display:none;z-index:30}
+.prog{height:3px;background:var(--acc);position:fixed;top:0;left:0;width:0;z-index:31;transition:width .2s}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);padding:20px;width:min(640px,94vw);max-height:88vh}
+dialog::backdrop{background:#0007}dialog h3{margin:0 0 12px}
+.dbtns{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.hint{color:var(--mut);font-size:13px}
+.rows{width:100%;border-collapse:collapse}.rows td{padding:5px 4px;border-top:1px solid var(--line)}.rows tr:first-child td{border-top:0}
+.rows select{width:100%}
+.tabs{display:flex;gap:4px;margin-bottom:12px}.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.chk{display:inline-flex;gap:4px;align-items:center;margin-right:10px;font-size:13px;white-space:nowrap}
+form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+/* viewer */
+#viewer{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column;color:#fff;user-select:none}
+#viewer[hidden]{display:none}
+.vtop{display:flex;align-items:center;gap:10px;padding:10px 14px;background:linear-gradient(#000c,#0000);position:absolute;top:0;left:0;right:0;z-index:2;transition:opacity .2s}
+.vtop .vbtn{background:#fff2;border:0;color:#fff;border-radius:8px;padding:6px 12px;font-size:15px}
+.vtop .vbtn:hover{background:#fff4}
+#vname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#vpos{color:#aaa;font-size:13px;white-space:nowrap}
+#vstage{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:pan-y pinch-zoom}
+#vstage img{max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in}
+#vstage.zoom{overflow:auto;display:block;touch-action:auto}#vstage.zoom img{max-width:none;max-height:none;cursor:zoom-out}
+#vstage video{max-width:100%;max-height:100%;outline:0}
+#vstage .nopv{color:#bbb;text-align:center}
+.vnav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;background:#0006;border:0;color:#fff;width:48px;height:72px;font-size:34px;border-radius:10px;opacity:.75}
+.vnav:hover{opacity:1}#vprev{left:10px}#vnext{right:10px}
+#viewer.idle .vtop,#viewer.idle .vnav{opacity:0}
+@media(max-width:600px){td.m{display:none}.vnav{display:none}header b{display:none}}
 </style>
 </head>
 <body>
@@ -43,73 +80,181 @@ td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
   </form>
 </div>
 <div id="app" hidden>
-  <header><b>☁ SyncDoc</b><span class="sp"></span><span id="usage" style="color:var(--mut);font-size:13px"></span><button id="logout">Déconnexion</button></header>
+  <header><b>☁ SyncDoc</b><span class="sp"></span><span id="usage" style="color:var(--mut);font-size:13px"></span>
+    <button id="adm" hidden>⚙ Administration</button><button id="acct" title="Changer de mot de passe">👤</button><button id="logout">Déconnexion</button></header>
   <main>
     <div class="bar">
       <div class="crumbs" id="crumbs"></div>
+      <span class="badge ro" id="robadge" hidden>🔒 Lecture seule</span>
+      <button id="rights" hidden title="Qui peut voir et modifier ce dossier">🛡 Droits</button>
+      <button id="view" title="Liste / galerie">▦</button>
       <button id="mk">＋ Dossier</button>
       <button class="pri" id="up">⇪ Envoyer</button>
       <input type="file" id="file" multiple hidden>
     </div>
-    <table id="list"></table>
+    <table class="files" id="list"></table>
+    <div id="grid" hidden></div>
   </main>
 </div>
+
+<div id="viewer" hidden>
+  <div class="vtop"><button class="vbtn" id="vclose" title="Fermer (Échap)">✕</button><span id="vname"></span><span id="vpos"></span><span class="sp"></span>
+    <a class="vbtn btn" id="vdl" title="Télécharger">⇩</a></div>
+  <button class="vnav" id="vprev" title="Précédent (←)">‹</button>
+  <div id="vstage"></div>
+  <button class="vnav" id="vnext" title="Suivant (→)">›</button>
+</div>
+
+<dialog id="dAcl">
+  <h3 id="aclTitle"></h3>
+  <div id="aclInh" class="hint"></div>
+  <table class="rows" id="aclRows"></table>
+  <p><button id="aclAdd">＋ Ajouter une règle</button></p>
+  <p class="hint">Une règle s'applique au dossier et à tout son contenu ; une règle plus bas dans l'arborescence la remplace.
+  Une règle visant une personne l'emporte sur celle de ses groupes. Les administrateurs ont toujours accès à tout.</p>
+  <div class="dbtns"><button id="aclCancel">Annuler</button><button class="pri" id="aclSave">Enregistrer</button></div>
+</dialog>
+
+<dialog id="dAdm">
+  <h3>Administration</h3>
+  <div class="tabs"><button id="tUsers" class="on">Utilisateurs</button><button id="tGroups">Groupes</button><span class="sp"></span><span id="admTotal" class="hint"></span></div>
+  <div id="pUsers">
+    <table class="rows" id="uRows"></table>
+    <form class="inline" id="uNew">
+      <input id="nuName" placeholder="Nom" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" size="12">
+      <input id="nuPass" type="password" placeholder="Mot de passe" title="8 caractères minimum" required minlength="8" size="14" autocomplete="new-password">
+      <label class="chk"><input type="checkbox" id="nuAdmin">Admin</label>
+      <button class="pri">Créer l'utilisateur</button>
+    </form>
+    <p class="hint">Chaque utilisateur a un dossier personnel à son nom, visible par lui seul (et les administrateurs).</p>
+  </div>
+  <div id="pGroups" hidden>
+    <table class="rows" id="gRows"></table>
+    <form class="inline" id="gNew"><input id="ngName" placeholder="Nom du groupe" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"><button class="pri">Créer le groupe</button></form>
+    <p class="hint">Cochez les groupes de chaque personne dans l'onglet Utilisateurs, puis donnez des droits aux groupes sur les dossiers (bouton 🛡).</p>
+  </div>
+  <div class="dbtns"><button id="admClose">Fermer</button></div>
+</dialog>
+
+<dialog id="dPwd">
+  <h3>Changer de mot de passe</h3>
+  <form id="pwf" style="display:grid;gap:8px">
+    <input type="password" id="pwOld" placeholder="Mot de passe actuel" required autocomplete="current-password">
+    <input type="password" id="pwNew" placeholder="Nouveau mot de passe (8 caractères min.)" required minlength="8" autocomplete="new-password">
+    <input type="password" id="pwNew2" placeholder="Confirmer" required minlength="8" autocomplete="new-password">
+    <div class="hint">Tous vos appareils devront se reconnecter.</div>
+    <div class="err" id="pwErr"></div>
+    <div class="dbtns"><button type="button" id="pwCancel">Annuler</button><button class="pri">Changer</button></div>
+  </form>
+</dialog>
+
 <div id="drop">Déposez les fichiers pour les envoyer</div>
 <div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
-let cwd='';
 const H={'X-SyncDoc-Web':'1'};
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
 const join=(a,b)=>a?a+'/'+b:b;
-const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2600)}
+const base=p=>p.split('/').pop();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let cwd='',entries=[],access='none',manage=false,me=null,view=localStorage.view||'list';
+
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2800)}
 function size(n){if(n<1024)return n+' o';const u=['Ko','Mo','Go','To'];let i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(n<10?1:0)+' '+u[i]}
 function when(ms){const d=new Date(ms);return d.toLocaleDateString()+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
-function icon(e){if(e.dir)return'📁';const x=e.path.split('.').pop().toLowerCase();
- if(['jpg','jpeg','png','gif','webp','heic','svg'].includes(x))return'🖼';if(['mp4','mov','mkv','avi','webm'].includes(x))return'🎞';
- if(['mp3','wav','flac','ogg','m4a'].includes(x))return'🎵';if(x==='pdf')return'📕';if(['zip','7z','rar','gz','tar'].includes(x))return'🗜';return'📄'}
+const ext=p=>{const n=base(p),i=n.lastIndexOf('.');return i>0?n.slice(i+1).toLowerCase():''};
+const IMG=['jpg','jpeg','png','gif','webp','svg','avif','bmp','heic','heif'],VID=['mp4','webm','mov','m4v','ogv','mkv','3gp'];
+const THUMB=['jpg','jpeg','png','gif','webp'];
+const kind=e=>e.dir?'dir':IMG.includes(ext(e.path))?'img':VID.includes(ext(e.path))?'vid':'other';
+function icon(e){if(e.dir)return'📁';const x=ext(e.path),k=kind(e);if(k==='img')return'🖼';if(k==='vid')return'🎞';
+ if(['mp3','wav','flac','ogg','m4a','opus'].includes(x))return'🎵';if(x==='pdf')return'📕';if(['zip','7z','rar','gz','tar'].includes(x))return'🗜';
+ if(['doc','docx','odt','txt','md','rtf'].includes(x))return'📝';if(['xls','xlsx','ods','csv'].includes(x))return'📊';return'📄'}
+const fileURL=p=>'/api/files/'+enc(p);
+const thumbURL=(e,s)=>'/api/thumb/'+enc(e.path)+'?s='+s+'&h='+e.hash.slice(0,16);
+
 async function api(method,url,body){
  const o={method,headers:{...H}};if(body!==undefined){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body)}
  const r=await fetch(url,o);if(r.status===401){show(false);throw new Error('auth')}
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.statusText);return j}
-function show(logged){$('#login').hidden=logged;$('#app').hidden=!logged}
+const fail=e=>{if(e.message!=='auth')toast(e.message)};
+function show(logged){$('#login').hidden=logged;$('#app').hidden=!logged;if(!logged)closeViewer()}
+
+// ---------- browsing ----------
 async function load(){
- let j;try{j=await api('GET','/api/list?path='+encodeURIComponent(cwd))}catch(e){if(e.message!=='auth'){cwd='';toast(e.message)}return}
- show(true);
+ let j;try{j=await api('GET','/api/list?path='+encodeURIComponent(cwd))}catch(e){if(e.message!=='auth'){if(cwd){cwd='';return load()}toast(e.message)}return}
+ show(true);entries=j.entries;access=j.access;manage=j.manage;
+ history.replaceState(null,'','#'+enc(cwd));
  const c=$('#crumbs');let acc='';c.innerHTML='<a data-p="">Accueil</a>';
  for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);c.innerHTML+='<span>›</span><a data-p="'+esc(acc)+'">'+esc(part)+'</a>'}
- const t=$('#list');
- if(!j.entries.length){t.innerHTML='<tr><td class="empty">Dossier vide — glissez des fichiers ici</td></tr>';return}
- t.innerHTML=j.entries.map(e=>{const name=e.path.split('/').pop();return '<tr data-p="'+esc(e.path)+'" data-d="'+(e.dir?1:0)+'">'+
-  '<td class="n"><a><span class="ico">'+icon(e)+'</span>'+esc(name)+'</a></td>'+
-  '<td class="m">'+(e.dir?'':size(e.size))+'</td><td class="m">'+when(e.mtime)+'</td>'+
-  '<td class="a">'+(e.dir?'':'<button data-a="dl" title="Télécharger">⇩</button><button data-a="share" title="Lien de partage">🔗</button>')+
-  '<button data-a="mv" title="Renommer / déplacer">✎</button><button data-a="rm" title="Supprimer">🗑</button></td></tr>'}).join('')}
+ const w=access==='write';
+ $('#up').disabled=!w;$('#mk').disabled=!w;$('#robadge').hidden=w||!cwd;$('#rights').hidden=!manage;
+ $('#up').title=w?'':'Dossier en lecture seule';
+ render()}
+function canRemove(e){return access==='write'&&e.access==='write'}
+function render(){
+ $('#view').textContent=view==='grid'?'☰':'▦';
+ const t=$('#list'),g=$('#grid');t.hidden=view==='grid';g.hidden=view!=='grid';
+ const emptyMsg=access==='write'?'Dossier vide — glissez des fichiers ici':'Dossier vide';
+ if(view==='grid'){
+  g.innerHTML=entries.length?entries.map((e,i)=>{const k=kind(e);let th=icon(e);
+   if(k==='img'&&THUMB.includes(ext(e.path)))th='<img loading="lazy" alt="" src="'+thumbURL(e,320)+'">';
+   else if(k==='vid')th='<video muted preload="none" data-src="'+fileURL(e.path)+'#t=0.5"></video>';
+   return '<div class="card" data-i="'+i+'" title="'+esc(base(e.path))+'"><div class="th">'+th+'</div>'+(k==='vid'?'<div class="play">▶</div>':'')+
+    '<div class="nm">'+esc(base(e.path))+(e.dir&&e.access==='read'?'<span class="lock">🔒</span>':'')+'</div></div>'}).join('')
+   :'<div class="empty">'+emptyMsg+'</div>';
+  observeVideos();return}
+ if(!entries.length){t.innerHTML='<tr><td class="empty">'+emptyMsg+'</td></tr>';return}
+ t.innerHTML=entries.map((e,i)=>{const k=kind(e);
+  const ic=k==='img'&&THUMB.includes(ext(e.path))?'<img loading="lazy" alt="" src="'+thumbURL(e,160)+'">':icon(e);
+  const ro=e.access!=='write'?'<span class="lock" title="'+(e.access==='read'?'Lecture seule':'Accès partiel')+'">🔒</span>':'';
+  let a='';
+  if(!e.dir)a+='<button data-a="dl" title="Télécharger">⇩</button><button data-a="share" title="Lien de partage">🔗</button>';
+  if(e.manage)a+='<button data-a="acl" title="Droits">🛡</button>';
+  if(canRemove(e))a+='<button data-a="mv" title="Renommer / déplacer">✎</button><button data-a="rm" title="Supprimer">🗑</button>';
+  return '<tr data-i="'+i+'"><td class="n"><a><span class="ico">'+ic+'</span><span>'+esc(base(e.path))+ro+'</span></a></td>'+
+  '<td class="m">'+(e.dir?'':size(e.size))+'</td><td class="m">'+when(e.mtime)+'</td><td class="a">'+a+'</td></tr>'}).join('')}
+
+let vidObs;
+function observeVideos(){
+ vidObs?.disconnect();
+ vidObs=new IntersectionObserver(es=>{for(const x of es)if(x.isIntersecting){const v=x.target;v.preload='metadata';v.src=v.dataset.src;vidObs.unobserve(v)}},{rootMargin:'200px'});
+ document.querySelectorAll('#grid video[data-src]').forEach(v=>vidObs.observe(v))}
+
+function openEntry(e){
+ if(e.dir){cwd=e.path;load();return}
+ const k=kind(e);if(k==='img'||k==='vid'){openViewer(e);return}
+ window.open(fileURL(e.path),'_blank')}
 $('#crumbs').onclick=e=>{if(e.target.dataset.p!==undefined){cwd=e.target.dataset.p;load()}};
-$('#list').onclick=async e=>{
- const tr=e.target.closest('tr');if(!tr||!tr.dataset.p)return;const p=tr.dataset.p,dir=tr.dataset.d==='1',a=e.target.dataset.a;
+$('#grid').onclick=e=>{const c=e.target.closest('.card');if(c)openEntry(entries[+c.dataset.i])};
+$('#list').onclick=async ev=>{
+ const tr=ev.target.closest('tr');if(!tr||tr.dataset.i===undefined)return;const e=entries[+tr.dataset.i],p=e.path,a=ev.target.dataset.a;
  try{
-  if(!a){if(e.target.closest('a')){if(dir){cwd=p;load()}else window.open('/api/files/'+enc(p),'_blank')}return}
-  if(a==='dl'){location.href='/api/files/'+enc(p)+'?dl=1'}
-  if(a==='rm'&&confirm('Supprimer « '+p.split('/').pop()+' » ?')){await api('DELETE','/api/files/'+enc(p));toast('Supprimé');load()}
+  if(!a){if(ev.target.closest('a'))openEntry(e);return}
+  if(a==='dl')location.href=fileURL(p)+'?dl=1';
+  if(a==='rm'&&confirm('Supprimer « '+base(p)+' » ?')){await api('DELETE',fileURL(p));toast('Supprimé');load()}
   if(a==='mv'){const to=prompt('Nouveau chemin',p);if(to&&to!==p){await api('POST','/api/move',{from:p,to});load()}}
   if(a==='share'){const s=await api('POST','/api/shares',{path:p});try{await navigator.clipboard.writeText(s.url);toast('Lien copié')}catch{prompt('Lien de partage',s.url)}}
- }catch(err){if(err.message!=='auth')toast(err.message)}};
-$('#mk').onclick=async()=>{const n=prompt('Nom du dossier');if(!n)return;try{await api('POST','/api/mkdir',{path:join(cwd,n)});load()}catch(e){toast(e.message)}};
+  if(a==='acl')openAcl(p);
+ }catch(err){fail(err)}};
+$('#view').onclick=()=>{view=view==='grid'?'list':'grid';localStorage.view=view;render()};
+$('#mk').onclick=async()=>{const n=prompt('Nom du dossier');if(!n)return;try{await api('POST','/api/mkdir',{path:join(cwd,n)});load()}catch(e){fail(e)}};
 $('#up').onclick=()=>$('#file').click();
+$('#rights').onclick=()=>openAcl(cwd);
 $('#file').onchange=e=>{upload([...e.target.files].map(f=>({f,rel:f.name})));e.target.value=''};
+addEventListener('popstate',()=>{cwd=decodeURIComponent(location.hash.slice(1));load()});
+
+// ---------- upload ----------
 function putFile(path,f,onp){return new Promise((res,rej)=>{const x=new XMLHttpRequest();
- x.open('PUT','/api/files/'+enc(path)+'?mtime='+(f.lastModified||Date.now()));x.setRequestHeader('X-SyncDoc-Web','1');
+ x.open('PUT',fileURL(path)+'?mtime='+(f.lastModified||Date.now()));x.setRequestHeader('X-SyncDoc-Web','1');
  x.upload.onprogress=ev=>onp(ev.loaded);x.onload=()=>x.status<300?res():rej(new Error((JSON.parse(x.responseText||'{}').error)||x.statusText));
  x.onerror=()=>rej(new Error('réseau'));x.send(f)})}
 async function upload(items){
- if(!items.length)return;const total=items.reduce((s,i)=>s+i.f.size,0)||1;let done=0;const pb=$('#prog');
- for(const it of items){try{await putFile(join(cwd,it.rel),it.f,l=>pb.style.width=((done+l)/total*100)+'%')}catch(e){toast(it.rel+' : '+e.message)}done+=it.f.size}
- pb.style.width='100%';setTimeout(()=>pb.style.width='0',400);toast(items.length+' fichier(s) envoyé(s)');load()}
-// drag & drop, folders included
+ if(!items.length)return;if(access!=='write'){toast('Ce dossier est en lecture seule');return}
+ const total=items.reduce((s,i)=>s+i.f.size,0)||1;let done=0,ok=0;const pb=$('#prog');
+ for(const it of items){try{await putFile(join(cwd,it.rel),it.f,l=>pb.style.width=((done+l)/total*100)+'%');ok++}catch(e){toast(it.rel+' : '+e.message)}done+=it.f.size}
+ pb.style.width='100%';setTimeout(()=>pb.style.width='0',400);if(ok)toast(ok+' fichier(s) envoyé(s)');load()}
 let dragN=0;const drop=$('#drop');
-addEventListener('dragenter',e=>{if($('#app').hidden)return;e.preventDefault();dragN++;drop.style.display='flex'});
+addEventListener('dragenter',e=>{if($('#app').hidden||!$('#viewer').hidden)return;e.preventDefault();dragN++;drop.style.display='flex'});
 addEventListener('dragleave',()=>{if(--dragN<=0){dragN=0;drop.style.display='none'}});
 addEventListener('dragover',e=>e.preventDefault());
 addEventListener('drop',async e=>{e.preventDefault();dragN=0;drop.style.display='none';if($('#app').hidden)return;
@@ -118,11 +263,105 @@ addEventListener('drop',async e=>{e.preventDefault();dragN=0;drop.style.display=
  const ents=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()).filter(Boolean);
  if(ents.length){for(const en of ents)await walk(en,'')}else out.push(...[...e.dataTransfer.files].map(f=>({f,rel:f.name})));
  upload(out)});
+
+// ---------- photo & video viewer ----------
+let media=[],vi=0,idleT;
+function openViewer(e){media=entries.filter(x=>{const k=kind(x);return k==='img'||k==='vid'});vi=Math.max(0,media.indexOf(e));
+ $('#viewer').hidden=false;document.body.style.overflow='hidden';showMedia();wake()}
+function closeViewer(){const v=$('#viewer');if(v.hidden)return;v.hidden=true;$('#vstage').innerHTML='';document.body.style.overflow=''}
+function showMedia(){
+ const e=media[vi],st=$('#vstage');st.classList.remove('zoom');if(!e)return closeViewer();
+ $('#vname').textContent=base(e.path);$('#vpos').textContent=media.length>1?(vi+1)+' / '+media.length:'';
+ $('#vdl').href=fileURL(e.path)+'?dl=1';$('#vprev').hidden=vi===0;$('#vnext').hidden=vi>=media.length-1;
+ const nopv='<div class="nopv">Aperçu impossible dans ce navigateur.<br><br><a class="btn" href="'+fileURL(e.path)+'?dl=1">Télécharger</a></div>';
+ if(kind(e)==='vid'){st.innerHTML='<video controls autoplay playsinline src="'+fileURL(e.path)+'"></video>';st.firstChild.onerror=()=>st.innerHTML=nopv}
+ else{const im=new Image();im.alt='';im.src=fileURL(e.path);im.onerror=()=>st.innerHTML=nopv;st.innerHTML='';st.appendChild(im);
+  im.onclick=ev=>{if(st.classList.toggle('zoom')){const r=im.getBoundingClientRect();st.scrollLeft=(ev.offsetX/r.width)*im.naturalWidth-st.clientWidth/2;st.scrollTop=(ev.offsetY/r.height)*im.naturalHeight-st.clientHeight/2}}}
+ for(const n of[media[vi+1],media[vi-1]])if(n&&kind(n)==='img')new Image().src=fileURL(n.path)} // preload neighbours
+function step(d){const n=vi+d;if(n<0||n>=media.length)return;vi=n;showMedia()}
+function wake(){$('#viewer').classList.remove('idle');clearTimeout(idleT);idleT=setTimeout(()=>$('#viewer').classList.add('idle'),2500)}
+$('#vclose').onclick=closeViewer;$('#vprev').onclick=()=>step(-1);$('#vnext').onclick=()=>step(1);
+$('#viewer').addEventListener('mousemove',wake);
+addEventListener('keydown',e=>{if($('#viewer').hidden)return;
+ if(e.key==='Escape')closeViewer();else if(e.key==='ArrowLeft')step(-1);else if(e.key==='ArrowRight')step(1);else return;e.preventDefault()});
+let tx=null,ty=0;
+$('#vstage').addEventListener('touchstart',e=>{if(e.touches.length===1&&!$('#vstage').classList.contains('zoom')){tx=e.touches[0].clientX;ty=e.touches[0].clientY}else tx=null},{passive:true});
+$('#vstage').addEventListener('touchend',e=>{if(tx===null)return;const dx=e.changedTouches[0].clientX-tx,dy=e.changedTouches[0].clientY-ty;tx=null;
+ if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5)step(dx<0?1:-1);else if(dy>120&&Math.abs(dy)>Math.abs(dx)*1.5)closeViewer();else wake()});
+
+// ---------- rights ----------
+const LV={none:'Aucun accès',read:'Lecture',write:'Lecture et écriture'};
+let aclPath='',principals={users:[],groups:[]};
+function subjLabel(s){return s==='*'?'Tout le monde':s.startsWith('g:')?'Groupe '+s.slice(2):s.slice(2)}
+function subjOptions(sel){
+ const o=['*',...principals.groups.map(g=>'g:'+g),...principals.users.map(u=>'u:'+u)];
+ if(sel&&!o.includes(sel))o.push(sel);
+ return o.map(s=>'<option value="'+esc(s)+'"'+(s===sel?' selected':'')+'>'+esc(subjLabel(s))+'</option>').join('')}
+function aclRow(r){return '<tr><td><select class="sj">'+subjOptions(r.subject)+'</select></td><td><select class="lv">'+
+ Object.entries(LV).map(([k,v])=>'<option value="'+k+'"'+(k===r.level?' selected':'')+'>'+v+'</option>').join('')+'</select></td>'+
+ '<td style="width:1%"><button class="rm" title="Retirer">✕</button></td></tr>'}
+async function openAcl(p){
+ try{const[a,pr]=await Promise.all([api('GET','/api/acl?path='+encodeURIComponent(p)),api('GET','/api/principals')]);principals=pr;aclPath=p;
+  $('#aclTitle').textContent='Droits sur « '+(p?base(p):'la racine')+' »';
+  let inh=a.inherited.length?'Hérité des dossiers parents : '+a.inherited.map(r=>esc(subjLabel(r.subject))+' → '+LV[r.level]+' (« '+esc(r.path||'racine')+' »)').join(' ; '):'Aucune règle héritée.';
+  if(a.owner)inh='Dossier personnel de <b>'+esc(a.owner)+'</b>, privé sauf règles ci-dessous. '+(a.inherited.length?inh:'');
+  else if(!p)inh='Les règles de la racine s\'appliquent à tous les dossiers sauf les dossiers personnels.';
+  $('#aclInh').innerHTML=inh;
+  $('#aclRows').innerHTML=a.rules.map(aclRow).join('');$('#dAcl').showModal()}catch(e){fail(e)}}
+$('#aclAdd').onclick=()=>$('#aclRows').insertAdjacentHTML('beforeend',aclRow({subject:principals.groups.length?'g:'+principals.groups[0]:'*',level:'read'}));
+$('#aclRows').onclick=e=>{if(e.target.classList.contains('rm'))e.target.closest('tr').remove()};
+$('#aclCancel').onclick=()=>$('#dAcl').close();
+$('#aclSave').onclick=async()=>{const rules=[...$('#aclRows').querySelectorAll('tr')].map(tr=>({subject:tr.querySelector('.sj').value,level:tr.querySelector('.lv').value}));
+ try{await api('PUT','/api/acl',{path:aclPath,rules});$('#dAcl').close();toast('Droits enregistrés');load()}catch(e){fail(e)}};
+
+// ---------- administration ----------
+let groupsList=[];
+async function loadAdmin(){
+ try{const[u,g]=await Promise.all([api('GET','/api/admin/users'),api('GET','/api/admin/groups')]);groupsList=g.map(x=>x.name);
+  $('#admTotal').textContent=u.files+' fichiers · '+size(u.bytes);
+  $('#uRows').innerHTML=u.users.map(x=>'<tr data-u="'+esc(x.name)+'"><td><b>'+esc(x.name)+'</b>'+(x.admin?' <span class="badge">admin</span>':'')+
+   '<div class="hint">'+x.files+' fichiers · '+size(x.bytes)+'</div></td><td>'+
+   (groupsList.length?groupsList.map(gn=>'<label class="chk"><input type="checkbox" data-g="'+esc(gn)+'"'+(x.groups.includes(gn)?' checked':'')+'>'+esc(gn)+'</label>').join(''):'<span class="hint">aucun groupe</span>')+
+   '</td><td style="white-space:nowrap;text-align:right"><button data-a="pw" title="Nouveau mot de passe">🔑</button>'+
+   (x.name===me.username?'':'<button data-a="adm" title="'+(x.admin?'Retirer les droits admin':'Rendre administrateur')+'">'+(x.admin?'★':'☆')+'</button><button data-a="del" class="dan" title="Supprimer">🗑</button>')+'</td></tr>').join('');
+  $('#gRows').innerHTML=g.length?g.map(x=>'<tr><td><b>'+esc(x.name)+'</b></td><td class="hint">'+(x.members.length?x.members.map(esc).join(', '):'aucun membre')+
+   '</td><td style="width:1%"><button class="dan" data-g="'+esc(x.name)+'" title="Supprimer le groupe">🗑</button></td></tr>').join(''):'<tr><td class="hint">Aucun groupe.</td></tr>';
+ }catch(e){fail(e)}}
+function tab(users){$('#tUsers').classList.toggle('on',users);$('#tGroups').classList.toggle('on',!users);$('#pUsers').hidden=!users;$('#pGroups').hidden=users}
+$('#tUsers').onclick=()=>tab(true);$('#tGroups').onclick=()=>tab(false);
+$('#adm').onclick=()=>{tab(true);loadAdmin();$('#dAdm').showModal()};
+$('#admClose').onclick=()=>{$('#dAdm').close();load()};
+$('#uRows').onchange=async e=>{const tr=e.target.closest('tr');if(!e.target.dataset.g)return;
+ const groups=[...tr.querySelectorAll('input[data-g]:checked')].map(i=>i.dataset.g);
+ try{await api('PATCH','/api/admin/users/'+encodeURIComponent(tr.dataset.u),{groups});toast('Groupes mis à jour')}catch(err){fail(err);loadAdmin()}};
+$('#uRows').onclick=async e=>{const a=e.target.dataset.a;if(!a)return;const n=e.target.closest('tr').dataset.u,url='/api/admin/users/'+encodeURIComponent(n);
+ try{
+  if(a==='pw'){const p=prompt('Nouveau mot de passe pour '+n+' (8 caractères min.) — ses appareils devront se reconnecter');if(!p)return;await api('PATCH',url,{password:p});toast('Mot de passe changé')}
+  if(a==='adm'){const on=e.target.textContent==='☆';if(!confirm((on?'Donner':'Retirer')+' les droits d\'administrateur '+(on?'à ':'de ')+n+' ?'))return;await api('PATCH',url,{admin:on})}
+  if(a==='del'){if(!confirm('Supprimer le compte '+n+' ? Son dossier personnel est conservé (visible des administrateurs).'))return;await api('DELETE',url)}
+  loadAdmin()}catch(err){fail(err)}};
+$('#uNew').onsubmit=async e=>{e.preventDefault();
+ try{await api('POST','/api/admin/users',{name:$('#nuName').value.trim(),password:$('#nuPass').value,admin:$('#nuAdmin').checked});
+  e.target.reset();toast('Utilisateur créé');loadAdmin()}catch(err){fail(err)}};
+$('#gNew').onsubmit=async e=>{e.preventDefault();try{await api('POST','/api/admin/groups',{name:$('#ngName').value.trim()});e.target.reset();loadAdmin()}catch(err){fail(err)}};
+$('#gRows').onclick=async e=>{const g=e.target.dataset.g;if(!g)return;if(!confirm('Supprimer le groupe '+g+' et les droits qui lui sont donnés ?'))return;
+ try{await api('DELETE','/api/admin/groups/'+encodeURIComponent(g));loadAdmin()}catch(err){fail(err)}};
+
+// ---------- account ----------
+$('#acct').onclick=()=>{$('#pwf').reset();$('#pwErr').textContent='';$('#dPwd').showModal()};
+$('#pwCancel').onclick=()=>$('#dPwd').close();
+$('#pwf').onsubmit=async e=>{e.preventDefault();if($('#pwNew').value!==$('#pwNew2').value){$('#pwErr').textContent='Les mots de passe ne correspondent pas';return}
+ try{await api('POST','/api/password',{old:$('#pwOld').value,new:$('#pwNew').value});$('#dPwd').close();toast('Mot de passe changé, reconnectez-vous');show(false)}
+ catch(err){$('#pwErr').textContent=err.message}};
+
+// ---------- session ----------
 $('#lf').onsubmit=async e=>{e.preventDefault();$('#le').textContent='';
  try{await api('POST','/api/login',{username:$('#lu').value,password:$('#lp').value,device:'Navigateur',web:true});$('#lp').value='';init()}
  catch(err){$('#le').textContent=err.message==='auth'?'Identifiants invalides':err.message}};
 $('#logout').onclick=async()=>{await api('POST','/api/logout').catch(()=>{});show(false)};
-async function init(){try{const m=await api('GET','/api/me');$('#usage').textContent=m.username+' · '+size(m.bytes);load()}catch(e){show(false)}}
+async function init(){try{me=await api('GET','/api/me');$('#usage').textContent=me.username+' · '+size(me.bytes);$('#adm').hidden=!me.admin;
+ cwd=decodeURIComponent(location.hash.slice(1));
+ load()}catch(e){show(false)}}
 init();
 </script>
 </body>

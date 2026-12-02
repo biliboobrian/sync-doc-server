@@ -84,7 +84,7 @@ usage:
   syncdoc-server serve                          start the server (default)
   syncdoc-server user add <name> [--admin]      create a user (password asked or $SYNCDOC_PASSWORD)
   syncdoc-server user passwd <name>             change a password (revokes all its devices)
-  syncdoc-server user del <name>                delete a user (files are kept on disk)
+  syncdoc-server user del <name>                delete a user (their home folder is kept)
   syncdoc-server user list                      list users
   syncdoc-server healthcheck                    exit 0 if the local server answers
 `, version)
@@ -230,7 +230,7 @@ func userCmd(cfg Config, args []string) error {
 		if err := db.deleteUser(name); err != nil {
 			return err
 		}
-		fmt.Println("user deleted (files left in", cfg.DataDir+"/files/"+name+")")
+		fmt.Println("user deleted; their home folder", name, "is kept (visible to admins)")
 	}
 	return nil
 }

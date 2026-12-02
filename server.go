@@ -31,18 +31,24 @@ const cookieName = "syncdoc_token"
 
 var errConflict = errors.New("conflict")
 
+// errForbidden aborts a write the user is not allowed to make.
+var errForbidden = errors.New("accès refusé : dossier en lecture seule")
+
 type Server struct {
 	cfg Config
 	db  *DB
 	mux *http.ServeMux
 	hub *Hub
 
-	mu  sync.Mutex // serialises every write to files/ and the files table
-	seq int64      // last sequence number handed out, guarded by mu
+	mu     sync.Mutex // serialises every write to files/, the files table and the rules
+	seq    int64      // last sequence number handed out, guarded by mu
+	aclSeq int64      // seq at the last change of rights: older cursors get a full snapshot
+
+	thumbSem chan struct{}
 }
 
 func NewServer(cfg Config) (*Server, error) {
-	for _, d := range []string{"files", "tmp", "trash"} {
+	for _, d := range []string{"files", "tmp", "trash", "thumbs"} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, d), 0o750); err != nil {
 			return nil, err
 		}
@@ -57,9 +63,19 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, db: db, mux: http.NewServeMux(), hub: newHub()}
+	s := &Server{cfg: cfg, db: db, mux: http.NewServeMux(), hub: newHub(), thumbSem: make(chan struct{}, 2)}
 	if err := db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM files`).Scan(&s.seq); err != nil {
 		return nil, err
+	}
+	s.aclSeq = db.metaGet("acl_seq")
+	if s.aclSeq > s.seq {
+		s.seq = s.aclSeq
+	}
+	if db.migrated {
+		log.Print("migrated to the shared tree: each user's files are now in their home folder")
+		if err := s.rightsChanged(db); err != nil {
+			return nil, err
+		}
 	}
 	if n, err := db.countUsers(); err == nil && n == 0 {
 		if cfg.AdminUser != "" && cfg.AdminPassword != "" {
@@ -68,8 +84,11 @@ func NewServer(cfg Config) (*Server, error) {
 			}
 			log.Printf("created admin user %q", cfg.AdminUser)
 		} else {
-			log.Print("no user yet: set SYNCDOC_ADMIN_USER / SYNCDOC_ADMIN_PASSWORD or run `syncdoc-server user add <name>`")
+			log.Print("no user yet: set SYNCDOC_ADMIN_USER / SYNCDOC_ADMIN_PASSWORD or run `syncdoc-server user add <name> --admin`")
 		}
+	}
+	if err := s.ensureHomes(); err != nil {
+		return nil, err
 	}
 	s.routes()
 	go s.trashPurgeLoop()
@@ -88,17 +107,34 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/login", s.handleLogin)
 	m.HandleFunc("POST /api/logout", s.auth(s.handleLogout))
 	m.HandleFunc("GET /api/me", s.auth(s.handleMe))
+	m.HandleFunc("POST /api/password", s.auth(s.handlePassword))
 	m.HandleFunc("GET /api/changes", s.auth(s.handleChanges))
 	m.HandleFunc("GET /api/list", s.auth(s.handleList))
 	m.HandleFunc("GET /api/files/{path...}", s.auth(s.handleGet))
 	m.HandleFunc("PUT /api/files/{path...}", s.auth(s.handlePut))
 	m.HandleFunc("DELETE /api/files/{path...}", s.auth(s.handleDelete))
+	m.HandleFunc("GET /api/thumb/{path...}", s.auth(s.handleThumb))
 	m.HandleFunc("POST /api/mkdir", s.auth(s.handleMkdir))
 	m.HandleFunc("POST /api/move", s.auth(s.handleMove))
 	m.HandleFunc("GET /api/shares", s.auth(s.handleListShares))
 	m.HandleFunc("POST /api/shares", s.auth(s.handleCreateShare))
 	m.HandleFunc("DELETE /api/shares/{token}", s.auth(s.handleDeleteShare))
 	m.HandleFunc("GET /s/{token}", s.handlePublicShare)
+
+	// rights
+	m.HandleFunc("GET /api/principals", s.auth(s.handlePrincipals))
+	m.HandleFunc("GET /api/acl", s.auth(s.handleGetACL))
+	m.HandleFunc("PUT /api/acl", s.auth(s.handlePutACL))
+
+	// administration
+	m.HandleFunc("GET /api/admin/users", s.admin(s.handleAdminUsers))
+	m.HandleFunc("POST /api/admin/users", s.admin(s.handleAdminCreateUser))
+	m.HandleFunc("PATCH /api/admin/users/{name}", s.admin(s.handleAdminUpdateUser))
+	m.HandleFunc("DELETE /api/admin/users/{name}", s.admin(s.handleAdminDeleteUser))
+	m.HandleFunc("GET /api/admin/groups", s.admin(s.handleAdminGroups))
+	m.HandleFunc("POST /api/admin/groups", s.admin(s.handleAdminCreateGroup))
+	m.HandleFunc("DELETE /api/admin/groups/{name}", s.admin(s.handleAdminDeleteGroup))
+	m.HandleFunc("GET /api/admin/rules", s.admin(s.handleAdminRules))
 }
 
 // ---------- helpers ----------
@@ -117,6 +153,8 @@ func internal(w http.ResponseWriter, err error) {
 	log.Print("internal error: ", err)
 	writeErr(w, 500, "internal error")
 }
+
+func forbidden(w http.ResponseWriter) { writeErr(w, 403, errForbidden.Error()) }
 
 func readJSON(r *http.Request, v any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
@@ -144,13 +182,61 @@ func cleanPath(p string) (string, error) {
 	return p, nil
 }
 
-func (s *Server) userRoot(u *User) string { return filepath.Join(s.cfg.DataDir, "files", u.Name) }
-
-func (s *Server) abs(u *User, p string) string {
-	return filepath.Join(s.userRoot(u), filepath.FromSlash(p))
+func (s *Server) abs(p string) string {
+	return filepath.Join(s.cfg.DataDir, "files", filepath.FromSlash(p))
 }
 
 func (s *Server) nextSeq() int64 { s.seq++; return s.seq }
+
+// rightsChanged must be called (under s.mu, or at startup) after any change
+// to rules, groups or users: clients with an older cursor get a full snapshot.
+func (s *Server) rightsChanged(q querier) error {
+	s.aclSeq = s.nextSeq()
+	if err := metaSet(q, "acl_seq", s.aclSeq); err != nil {
+		return err
+	}
+	s.hub.notify()
+	return nil
+}
+
+// ensureHomes creates the home folder of every user.
+func (s *Server) ensureHomes() error {
+	users, err := s.db.listUsers()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range users {
+		if err := s.ensureHome(u.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureHome creates a user's home folder (caller holds s.mu).
+func (s *Server) ensureHome(name string) error {
+	e, err := getEntry(s.db, name)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.abs(name), 0o750); err != nil {
+		return err
+	}
+	if e != nil && !e.Deleted && e.Dir {
+		return nil
+	}
+	if e != nil && !e.Deleted { // a file named like the user: keep it aside
+		log.Printf("a file is in the way of the home folder of %s", name)
+		return nil
+	}
+	if err := putEntry(s.db, &Entry{Path: name, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}); err != nil {
+		return err
+	}
+	s.hub.notify()
+	return nil
+}
 
 func (s *Server) baseURL(r *http.Request) string {
 	if s.cfg.BaseURL != "" {
@@ -197,6 +283,26 @@ func (s *Server) auth(h authed) http.HandlerFunc {
 	}
 }
 
+func (s *Server) admin(h authed) http.HandlerFunc {
+	return s.auth(func(w http.ResponseWriter, r *http.Request, u *User) {
+		if !u.Admin {
+			writeErr(w, 403, "réservé aux administrateurs")
+			return
+		}
+		h(w, r, u)
+	})
+}
+
+// permsOf loads the rights of u, answering 500 itself on error.
+func (s *Server) permsOf(w http.ResponseWriter, u *User) *Perms {
+	p, err := s.perms(u)
+	if err != nil {
+		internal(w, err)
+		return nil
+	}
+	return p
+}
+
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password"), bcrypt.DefaultCost)
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -224,6 +330,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "invalid username or password")
 		return
 	}
+	// users created with the CLI while the server runs get their home folder here
+	s.mu.Lock()
+	err = s.ensureHome(u.Name)
+	s.mu.Unlock()
+	if err != nil {
+		internal(w, err)
+		return
+	}
 	device := req.Device
 	if len(device) > 100 {
 		device = device[:100]
@@ -241,7 +355,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		tok = "" // the web UI only relies on the cookie
 	}
-	writeJSON(w, 200, map[string]any{"token": tok, "username": u.Name})
+	writeJSON(w, 200, map[string]any{"token": tok, "username": u.Name, "admin": u.Admin})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, u *User) {
@@ -257,21 +371,83 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, u *User) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *User) {
-	files, bytes, err := s.db.usage(u.ID)
+	p := s.permsOf(w, u)
+	if p == nil {
+		return
+	}
+	files, bytes, err := s.db.usage(u.Name)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"username": u.Name, "admin": u.Admin, "files": files, "bytes": bytes, "version": version})
+	groups, err := s.db.userGroups(u.ID)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"username": u.Name, "admin": u.Admin, "home": u.Name, "groups": groups,
+		"files": files, "bytes": bytes, "version": version, "perms": p.List()})
+}
+
+func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request, u *User) {
+	var req struct {
+		Old string `json:"old"`
+		New string `json:"new"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, "bad request")
+		return
+	}
+	full, err := s.db.userByName(u.Name)
+	if err != nil || full == nil {
+		internal(w, fmt.Errorf("user %s vanished: %v", u.Name, err))
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(full.PassHash), []byte(req.Old)) != nil {
+		time.Sleep(700 * time.Millisecond)
+		writeErr(w, 400, "mot de passe actuel incorrect")
+		return
+	}
+	// setPassword revokes every device, including this session: the web UI logs in again.
+	if err := s.db.setPassword(u.Name, req.New); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:")
 	w.Write(indexHTML)
 }
 
 // ---------- read ----------
+
+// visibleChanges pages through the change feed and keeps what the user can see.
+// The returned cursor also moves past entries that were filtered out.
+func (s *Server) visibleChanges(p *Perms, since int64, limit int) (list []Entry, cursor int64, more bool, err error) {
+	list = []Entry{}
+	cursor = since
+	for {
+		page, err := s.db.changes(cursor, limit)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		for _, e := range page {
+			cursor = e.Seq
+			if p.Visible(e.Path) {
+				list = append(list, e)
+			}
+		}
+		if len(page) < limit {
+			return list, cursor, false, nil
+		}
+		if len(list) > 0 {
+			return list, cursor, true, nil
+		}
+	}
+}
 
 func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request, u *User) {
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
@@ -280,44 +456,73 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request, u *User) 
 		wait = 120
 	}
 	const limit = 1000
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	cursor := since
 
-	s.mu.Lock()
-	cur := s.seq
-	s.mu.Unlock()
-	if since > cur {
-		// The client knows a future the server never had (database restored/reset).
-		writeJSON(w, 200, map[string]any{"cursor": 0, "reset": true, "more": false, "changes": []Entry{}})
-		return
-	}
+	for {
+		notified := s.hub.wait()
+		s.mu.Lock()
+		cur, aclSeq := s.seq, s.aclSeq
+		s.mu.Unlock()
+		p := s.permsOf(w, u)
+		if p == nil {
+			return
+		}
+		resp := map[string]any{"admin": u.Admin, "perms": p.List()}
 
-	notified := s.hub.wait(u.ID)
-	list, err := s.db.changes(u.ID, since, limit)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if len(list) == 0 && wait > 0 {
-		t := time.NewTimer(time.Duration(wait) * time.Second)
-		defer t.Stop()
-		select {
-		case <-notified:
-			time.Sleep(150 * time.Millisecond) // let bursts settle
-			if list, err = s.db.changes(u.ID, since, limit); err != nil {
+		// Full snapshot: the server went back in time (restored database), or the
+		// rights changed since the client's cursor (files appeared or vanished).
+		restore := since > cur
+		if since > 0 && (restore || since < aclSeq) {
+			snap, err := s.db.snapshot(since)
+			if err != nil {
 				internal(w, err)
 				return
 			}
+			list := []Entry{}
+			for _, e := range snap {
+				if p.Visible(e.Path) {
+					list = append(list, e)
+				}
+			}
+			resp["cursor"], resp["reset"], resp["restore"], resp["more"], resp["changes"] = cur, true, restore, false, list
+			writeJSON(w, 200, resp)
+			return
+		}
+
+		list, next, more, err := s.visibleChanges(p, cursor, limit)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		cursor = next
+		if len(list) == 0 && since == 0 && cursor < cur {
+			cursor = cur
+		}
+		remaining := time.Until(deadline)
+		if len(list) > 0 || remaining <= 0 {
+			resp["cursor"], resp["more"], resp["changes"] = cursor, more, list
+			writeJSON(w, 200, resp)
+			return
+		}
+		t := time.NewTimer(remaining)
+		select {
+		case <-notified:
+			t.Stop()
+			time.Sleep(150 * time.Millisecond) // let bursts settle
 		case <-t.C:
 		case <-r.Context().Done():
+			t.Stop()
 			return
 		}
 	}
-	cursor := since
-	if len(list) > 0 {
-		cursor = list[len(list)-1].Seq
-	} else if since == 0 {
-		cursor = cur
-	}
-	writeJSON(w, 200, map[string]any{"cursor": cursor, "more": len(list) == limit, "changes": list})
+}
+
+// listEntry is an Entry with the caller's rights, for the web UI.
+type listEntry struct {
+	Entry
+	Access Level `json:"access"`
+	Manage bool  `json:"manage,omitempty"`
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request, u *User) {
@@ -326,23 +531,34 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
 	if p != "" {
-		e, err := getEntry(s.db, u.ID, p)
+		e, err := getEntry(s.db, p)
 		if err != nil {
 			internal(w, err)
 			return
 		}
-		if e == nil || e.Deleted || !e.Dir {
+		if e == nil || e.Deleted || !e.Dir || !perms.Visible(p) {
 			writeErr(w, 404, "no such folder")
 			return
 		}
 	}
-	list, err := s.db.children(u.ID, p)
+	all, err := s.db.children(p)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"path": p, "entries": list})
+	list := []listEntry{}
+	for _, e := range all {
+		if perms.Visible(e.Path) {
+			list = append(list, listEntry{Entry: e, Access: perms.Level(e.Path), Manage: e.Dir && canManage(u, e.Path)})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"path": p, "entries": list, "access": perms.Level(p),
+		"manage": canManage(u, p)})
 }
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, u *User) {
@@ -351,16 +567,20 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	e, err := getEntry(s.db, u.ID, p)
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
+	e, err := getEntry(s.db, p)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if e == nil || e.Deleted || e.Dir {
+	if e == nil || e.Deleted || e.Dir || !perms.CanRead(p) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	s.serveFile(w, r, s.abs(u, p), e, r.URL.Query().Get("dl") == "1")
+	s.serveFile(w, r, s.abs(p), e, r.URL.Query().Get("dl") == "1")
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, abs string, e *Entry, attachment bool) {
@@ -383,11 +603,12 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, abs string, e
 // ---------- write ----------
 
 // ensureParents creates the missing ancestor directories of p (on disk and in the index).
-func (s *Server) ensureParents(tx *sql.Tx, u *User, p string) error {
+// Each folder created must be writable by the user.
+func (s *Server) ensureParents(tx *sql.Tx, perms *Perms, p string) error {
 	parts := strings.Split(p, "/")
 	for i := 1; i < len(parts); i++ {
 		anc := strings.Join(parts[:i], "/")
-		e, err := getEntry(tx, u.ID, anc)
+		e, err := getEntry(tx, anc)
 		if err != nil {
 			return err
 		}
@@ -397,23 +618,37 @@ func (s *Server) ensureParents(tx *sql.Tx, u *User, p string) error {
 			}
 			continue
 		}
-		if err := os.MkdirAll(s.abs(u, anc), 0o750); err != nil {
+		if !perms.CanWrite(anc) {
+			return errForbidden
+		}
+		if err := os.MkdirAll(s.abs(anc), 0o750); err != nil {
 			return err
 		}
-		if err := putEntry(tx, u.ID, &Entry{Path: anc, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}); err != nil {
+		if err := putEntry(tx, &Entry{Path: anc, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}); err != nil {
 			return err
 		}
 	}
-	return os.MkdirAll(filepath.Dir(s.abs(u, p)), 0o750)
+	return os.MkdirAll(filepath.Dir(s.abs(p)), 0o750)
+}
+
+func parentsErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errConflict):
+		writeErr(w, 409, "a parent of this path is a file")
+	case errors.Is(err, errForbidden):
+		forbidden(w)
+	default:
+		internal(w, err)
+	}
 }
 
 // toTrash moves a file or folder into the trash (or deletes it when the trash is disabled).
-func (s *Server) toTrash(u *User, p string) error {
-	src := s.abs(u, p)
+func (s *Server) toTrash(p string) error {
+	src := s.abs(p)
 	if s.cfg.TrashDays <= 0 {
 		return os.RemoveAll(src)
 	}
-	dst := filepath.Join(s.cfg.DataDir, "trash", u.Name, time.Now().UTC().Format("20060102-150405.000"), filepath.FromSlash(p))
+	dst := filepath.Join(s.cfg.DataDir, "trash", time.Now().UTC().Format("20060102-150405.000"), filepath.FromSlash(p))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return err
 	}
@@ -424,10 +659,27 @@ func (s *Server) toTrash(u *User, p string) error {
 	return err
 }
 
+// isHome reports whether p is the home folder of an existing user.
+func (s *Server) isHome(p string) bool {
+	if !isTopLevel(p) {
+		return false
+	}
+	u, err := s.db.userByName(p)
+	return err == nil && u != nil
+}
+
 func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 	p, err := cleanPath(r.PathValue("path"))
 	if err != nil || p == "" {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
+	if !perms.CanWrite(p) {
+		forbidden(w)
 		return
 	}
 	q := r.URL.Query()
@@ -470,7 +722,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -501,17 +753,13 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback()
-	if err := s.ensureParents(tx, u, p); err != nil {
-		if errors.Is(err, errConflict) {
-			writeErr(w, 409, "a parent of this path is a file")
-		} else {
-			internal(w, err)
-		}
+	if err := s.ensureParents(tx, perms, p); err != nil {
+		parentsErr(w, err)
 		return
 	}
-	dst := s.abs(u, p)
+	dst := s.abs(p)
 	if live {
-		if err := s.toTrash(u, p); err != nil {
+		if err := s.toTrash(p); err != nil {
 			internal(w, err)
 			return
 		}
@@ -523,7 +771,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 	mt := time.UnixMilli(mtime)
 	_ = os.Chtimes(dst, mt, mt)
 	e := &Entry{Path: p, Size: size, Mtime: mtime, Hash: hash, Seq: s.nextSeq()}
-	if err := putEntry(tx, u.ID, e); err != nil {
+	if err := putEntry(tx, e); err != nil {
 		internal(w, err)
 		return
 	}
@@ -531,7 +779,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify()
 	code := 200
 	if !live {
 		code = 201
@@ -546,16 +794,25 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	base, hasBase := r.URL.Query()["base"]
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, p)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if cur == nil || cur.Deleted {
+	if cur == nil || cur.Deleted || !perms.Visible(p) {
 		writeErr(w, 404, "not found")
+		return
+	}
+	// Removing an item changes its parent folder: both must be writable.
+	if !perms.CanWriteTree(p) || !perms.CanWrite(parent(p)) || (!u.Admin && s.isHome(p)) {
+		forbidden(w)
 		return
 	}
 	if hasBase && !cur.Dir && base[0] != cur.Hash {
@@ -568,8 +825,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback()
+	rules := false
 	if cur.Dir {
-		desc, err := descendants(tx, u.ID, p)
+		desc, err := descendants(tx, p)
 		if err != nil {
 			internal(w, err)
 			return
@@ -577,18 +835,31 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		for i := len(desc) - 1; i >= 0; i-- { // children before parents
 			d := desc[i]
 			d.Deleted, d.Seq = true, s.nextSeq()
-			if err := putEntry(tx, u.ID, &d); err != nil {
+			if err := putEntry(tx, &d); err != nil {
+				internal(w, err)
+				return
+			}
+		}
+		if rs, err := rulesTree(tx, p); err == nil && len(rs) > 0 {
+			rules = true
+			if err := deleteRulesTree(tx, p); err != nil {
 				internal(w, err)
 				return
 			}
 		}
 	}
 	cur.Deleted, cur.Seq = true, s.nextSeq()
-	if err := putEntry(tx, u.ID, cur); err != nil {
+	if err := putEntry(tx, cur); err != nil {
 		internal(w, err)
 		return
 	}
-	if err := s.toTrash(u, p); err != nil {
+	if rules {
+		if err := s.rightsChanged(tx); err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if err := s.toTrash(p); err != nil {
 		internal(w, err)
 		return
 	}
@@ -596,7 +867,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify()
 	writeJSON(w, 200, cur)
 }
 
@@ -613,19 +884,27 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, p)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if cur != nil && !cur.Deleted {
+	if cur != nil && !cur.Deleted && perms.Visible(p) {
 		if cur.Dir {
 			writeJSON(w, 200, cur)
 		} else {
 			writeJSON(w, 409, map[string]any{"error": "a file exists at this path", "current": cur})
 		}
+		return
+	}
+	if !perms.CanWrite(p) {
+		forbidden(w)
 		return
 	}
 	tx, err := s.db.Begin()
@@ -634,20 +913,16 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback()
-	if err := s.ensureParents(tx, u, p); err != nil {
-		if errors.Is(err, errConflict) {
-			writeErr(w, 409, "a parent of this path is a file")
-		} else {
-			internal(w, err)
-		}
+	if err := s.ensureParents(tx, perms, p); err != nil {
+		parentsErr(w, err)
 		return
 	}
-	if err := os.MkdirAll(s.abs(u, p), 0o750); err != nil {
+	if err := os.MkdirAll(s.abs(p), 0o750); err != nil {
 		internal(w, err)
 		return
 	}
 	e := &Entry{Path: p, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}
-	if err := putEntry(tx, u.ID, e); err != nil {
+	if err := putEntry(tx, e); err != nil {
 		internal(w, err)
 		return
 	}
@@ -655,7 +930,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify()
 	writeJSON(w, 201, e)
 }
 
@@ -674,18 +949,26 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, err := getEntry(s.db, u.ID, from)
+	src, err := getEntry(s.db, from)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if src == nil || src.Deleted {
+	if src == nil || src.Deleted || !perms.Visible(from) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	dst, err := getEntry(s.db, u.ID, to)
+	if !perms.CanWriteTree(from) || !perms.CanWrite(parent(from)) || !perms.CanWrite(to) || (!u.Admin && s.isHome(from)) {
+		forbidden(w)
+		return
+	}
+	dst, err := getEntry(s.db, to)
 	if err != nil {
 		internal(w, err)
 		return
@@ -700,17 +983,13 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback()
-	if err := s.ensureParents(tx, u, to); err != nil {
-		if errors.Is(err, errConflict) {
-			writeErr(w, 409, "a parent of the destination is a file")
-		} else {
-			internal(w, err)
-		}
+	if err := s.ensureParents(tx, perms, to); err != nil {
+		parentsErr(w, err)
 		return
 	}
 	var desc []Entry
 	if src.Dir {
-		if desc, err = descendants(tx, u.ID, from); err != nil {
+		if desc, err = descendants(tx, from); err != nil {
 			internal(w, err)
 			return
 		}
@@ -720,14 +999,14 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	// of downloading it again.
 	ne := *src
 	ne.Path, ne.Seq = to, s.nextSeq()
-	if err := putEntry(tx, u.ID, &ne); err != nil {
+	if err := putEntry(tx, &ne); err != nil {
 		internal(w, err)
 		return
 	}
 	for _, d := range desc {
 		n := d
 		n.Path, n.Seq = to+d.Path[len(from):], s.nextSeq()
-		if err := putEntry(tx, u.ID, &n); err != nil {
+		if err := putEntry(tx, &n); err != nil {
 			internal(w, err)
 			return
 		}
@@ -735,26 +1014,49 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	for i := len(desc) - 1; i >= 0; i-- {
 		d := desc[i]
 		d.Deleted, d.Seq = true, s.nextSeq()
-		if err := putEntry(tx, u.ID, &d); err != nil {
+		if err := putEntry(tx, &d); err != nil {
 			internal(w, err)
 			return
 		}
 	}
 	src.Deleted, src.Seq = true, s.nextSeq()
-	if err := putEntry(tx, u.ID, src); err != nil {
+	if err := putEntry(tx, src); err != nil {
 		internal(w, err)
 		return
 	}
-	if err := os.Rename(s.abs(u, from), s.abs(u, to)); err != nil {
+	// The rules follow the folder when the user may manage the destination;
+	// otherwise they are dropped (nobody can place rules where they have no say).
+	var rulesMoved bool
+	if src.Dir {
+		if canManage(u, to) {
+			rulesMoved, err = moveRulesTree(tx, from, to)
+		} else {
+			var rs []Rule
+			if rs, err = rulesTree(tx, from); err == nil && len(rs) > 0 {
+				rulesMoved, err = true, deleteRulesTree(tx, from)
+			}
+		}
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if rulesMoved {
+		if err := s.rightsChanged(tx); err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if err := os.Rename(s.abs(from), s.abs(to)); err != nil {
 		internal(w, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		_ = os.Rename(s.abs(u, to), s.abs(u, from))
+		_ = os.Rename(s.abs(to), s.abs(from))
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify()
 	writeJSON(w, 200, ne)
 }
 
@@ -787,12 +1089,16 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request, u *Us
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	e, err := getEntry(s.db, u.ID, p)
+	perms := s.permsOf(w, u)
+	if perms == nil {
+		return
+	}
+	e, err := getEntry(s.db, p)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if e == nil || e.Deleted || e.Dir {
+	if e == nil || e.Deleted || e.Dir || !perms.CanRead(p) {
 		writeErr(w, 404, "only existing files can be shared")
 		return
 	}
@@ -827,16 +1133,22 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Lien invalide ou expiré", 404)
 		return
 	}
-	e, err := getEntry(s.db, u.ID, sh.Path)
+	// The link only works while its creator can still read the file.
+	perms, err := s.perms(u)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	if e == nil || e.Deleted || e.Dir {
+	e, err := getEntry(s.db, sh.Path)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if e == nil || e.Deleted || e.Dir || !perms.CanRead(sh.Path) {
 		http.Error(w, "Ce fichier n'existe plus", 404)
 		return
 	}
-	s.serveFile(w, r, s.abs(u, sh.Path), e, r.URL.Query().Get("inline") != "1")
+	s.serveFile(w, r, s.abs(sh.Path), e, r.URL.Query().Get("inline") != "1")
 }
 
 // ---------- trash ----------
@@ -851,48 +1163,46 @@ func (s *Server) trashPurgeLoop() {
 	}
 }
 
+// purgeTrash removes old batches: trash/<batch>/..., and trash/<user>/<batch>/... (v0.1 layout).
 func (s *Server) purgeTrash() {
 	root := filepath.Join(s.cfg.DataDir, "trash")
 	limit := time.Now().UTC().Add(-time.Duration(s.cfg.TrashDays) * 24 * time.Hour)
-	users, _ := os.ReadDir(root)
-	for _, ud := range users {
-		batches, _ := os.ReadDir(filepath.Join(root, ud.Name()))
-		for _, b := range batches {
+	var purge func(dir string, depth int)
+	purge = func(dir string, depth int) {
+		ents, _ := os.ReadDir(dir)
+		for _, b := range ents {
 			t, err := time.Parse("20060102-150405.000", b.Name())
-			if err == nil && t.Before(limit) {
-				_ = os.RemoveAll(filepath.Join(root, ud.Name(), b.Name()))
+			switch {
+			case err == nil && t.Before(limit):
+				_ = os.RemoveAll(filepath.Join(dir, b.Name()))
+			case err != nil && depth == 0 && b.IsDir():
+				purge(filepath.Join(dir, b.Name()), 1)
 			}
 		}
 	}
+	purge(root, 0)
 }
 
 // ---------- long-poll hub ----------
 
+// Hub wakes up long-polls when anything changes; each one then filters what its user may see.
 type Hub struct {
 	mu sync.Mutex
-	ch map[int64]chan struct{}
+	ch chan struct{}
 }
 
-func newHub() *Hub { return &Hub{ch: map[int64]chan struct{}{}} }
+func newHub() *Hub { return &Hub{ch: make(chan struct{})} }
 
-// wait returns a channel closed at the next change of the user's files.
-func (h *Hub) wait(uid int64) <-chan struct{} {
+// wait returns a channel closed at the next change.
+func (h *Hub) wait() <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c, ok := h.ch[uid]
-	if !ok {
-		c = make(chan struct{})
-		h.ch[uid] = c
-	}
-	return c
+	return h.ch
 }
 
-func (h *Hub) notify(uid int64) {
+func (h *Hub) notify() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if c, ok := h.ch[uid]; ok {
-		close(c)
-		delete(h.ch, uid)
-	}
+	close(h.ch)
+	h.ch = make(chan struct{})
 }
-
