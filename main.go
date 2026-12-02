@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -82,7 +83,10 @@ func main() {
 
 usage:
   syncdoc-server serve                          start the server (default)
-  syncdoc-server user add <name> [--admin]      create a user (password asked or $SYNCDOC_PASSWORD)
+  syncdoc-server user add <name> [--admin] [--root <folder>]
+                                                create a user (password asked or $SYNCDOC_PASSWORD);
+                                                its files live in data/files/<folder> (default: <name>)
+  syncdoc-server user root <name> <folder>      move a user to another root folder (can be shared)
   syncdoc-server user passwd <name>             change a password (revokes all its devices)
   syncdoc-server user del <name>                delete a user (files are kept on disk)
   syncdoc-server user list                      list users
@@ -170,7 +174,7 @@ func readPassword(prompt string) (string, error) {
 
 func userCmd(cfg Config, args []string) error {
 	if len(args) == 0 {
-		return errors.New("missing subcommand (add, passwd, del, list)")
+		return errors.New("missing subcommand (add, root, passwd, del, list)")
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
@@ -192,10 +196,10 @@ func userCmd(cfg Config, args []string) error {
 			if u.Admin {
 				admin = " (admin)"
 			}
-			fmt.Printf("%s%s\n", u.Name, admin)
+			fmt.Printf("%s%s  →  %s\n", u.Name, admin, u.Root)
 		}
 		return nil
-	case "add", "passwd", "del":
+	case "add", "root", "passwd", "del":
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -208,15 +212,58 @@ func userCmd(cfg Config, args []string) error {
 	}
 	switch args[0] {
 	case "add":
-		admin := len(args) > 2 && args[2] == "--admin"
+		admin, root := false, name
+		for i := 2; i < len(args); i++ {
+			switch args[i] {
+			case "--admin":
+				admin = true
+			case "--root":
+				if i+1 >= len(args) {
+					return errors.New("--root needs a folder name")
+				}
+				i++
+				root = args[i]
+			default:
+				return fmt.Errorf("unknown option %q", args[i])
+			}
+		}
+		if root, err = validRoot(root); err != nil {
+			return err
+		}
 		pw, err := readPassword("Password: ")
 		if err != nil {
 			return err
 		}
-		if err := db.createUser(name, pw, admin); err != nil {
+		if err := db.createUser(name, pw, admin, root); err != nil {
 			return err
 		}
-		fmt.Println("user created:", name)
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, "files", root), 0o750); err != nil {
+			return err
+		}
+		fmt.Printf("user created: %s (folder %s)\n", name, root)
+	case "root":
+		if len(args) < 3 {
+			return errors.New("usage: user root <name> <folder>")
+		}
+		root, err := validRoot(args[2])
+		if err != nil {
+			return err
+		}
+		u, err := db.userByName(name)
+		if err != nil {
+			return err
+		}
+		if u == nil {
+			return errors.New("no such user")
+		}
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, "files", root), 0o750); err != nil {
+			return err
+		}
+		if err := db.setRoot(name, root); err != nil {
+			return err
+		}
+		fmt.Printf("%s now uses folder %s; its devices will resynchronise.\n", name, root)
+		fmt.Println("Files already in that folder are indexed at the next server start.")
 	case "passwd":
 		pw, err := readPassword("New password: ")
 		if err != nil {
@@ -230,7 +277,7 @@ func userCmd(cfg Config, args []string) error {
 		if err := db.deleteUser(name); err != nil {
 			return err
 		}
-		fmt.Println("user deleted (files left in", cfg.DataDir+"/files/"+name+")")
+		fmt.Println("user deleted (its files stay on disk)")
 	}
 	return nil
 }

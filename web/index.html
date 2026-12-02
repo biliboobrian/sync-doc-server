@@ -29,6 +29,22 @@ td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
 #login button{width:100%;padding:9px}.err{color:var(--danger);min-height:1.4em}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:8px;display:none;z-index:6}
 .prog{height:3px;background:var(--acc);position:fixed;top:0;left:0;width:0;z-index:9;transition:width .2s}
+header button.on{border-color:var(--acc);color:var(--acc)}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--mut);margin-left:6px}
+.tag.acc{border-color:var(--acc);color:var(--acc)}
+td.f{white-space:nowrap}td.f b{font-weight:600}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);padding:22px;width:min(520px,94vw)}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+dialog h3{margin:0 0 14px}dialog label{display:block;margin-bottom:10px}
+dialog input[type=text],dialog input[type=password]{width:100%;font:inherit;padding:8px 10px;margin-top:4px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.hint{color:var(--mut);font-size:13px}
+.picker{border:1px solid var(--line);border-radius:10px;max-height:240px;overflow:auto;margin-top:4px}
+.picker label{display:flex;gap:10px;align-items:center;margin:0;padding:8px 12px;border-top:1px solid var(--line);cursor:pointer}
+.picker label:first-child{border-top:0}.picker label:hover{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+.picker label.sel{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.picker .nm{flex:1;word-break:break-all}.picker .nm small{display:block;color:var(--mut);font-size:12px}
+.picker input[type=text]{margin:0;padding:5px 8px}
 </style>
 </head>
 <body>
@@ -43,8 +59,8 @@ td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
   </form>
 </div>
 <div id="app" hidden>
-  <header><b>☁ SyncDoc</b><span class="sp"></span><span id="usage" style="color:var(--mut);font-size:13px"></span><button id="logout">Déconnexion</button></header>
-  <main>
+  <header><b>☁ SyncDoc</b><span class="sp"></span><span id="usage" style="color:var(--mut);font-size:13px"></span><button id="adm" hidden>👥 Utilisateurs</button><button id="logout">Déconnexion</button></header>
+  <main id="files">
     <div class="bar">
       <div class="crumbs" id="crumbs"></div>
       <button id="mk">＋ Dossier</button>
@@ -53,7 +69,27 @@ td.a button{padding:3px 8px;font-size:13px;margin-left:4px}
     </div>
     <table id="list"></table>
   </main>
+  <main id="admin" hidden>
+    <div class="bar">
+      <div class="crumbs"><b>Utilisateurs</b> <span class="hint">— chaque compte synchronise le dossier choisi ; plusieurs comptes peuvent partager le même.</span></div>
+      <button class="pri" id="uadd">＋ Utilisateur</button>
+    </div>
+    <table id="users"></table>
+  </main>
 </div>
+<dialog id="ud">
+  <form id="uf" method="dialog">
+    <h3 id="ut"></h3>
+    <label id="unl">Nom d'utilisateur<input type="text" id="un" autocomplete="off" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{0,63}" title="lettres, chiffres, . _ -"></label>
+    <label>Mot de passe <span class="hint" id="uph"></span><input type="password" id="up2" autocomplete="new-password" minlength="8"></label>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ua"> Administrateur</label>
+    <div>Dossier sur le serveur <span class="hint">(dans data/files/)</span></div>
+    <div class="picker" id="pk"></div>
+    <div class="hint" id="pkh" style="margin-top:6px"></div>
+    <div class="err" id="ue"></div>
+    <div class="row"><button type="button" id="uc">Annuler</button><button class="pri" id="us">Enregistrer</button></div>
+  </form>
+</dialog>
 <div id="drop">Déposez les fichiers pour les envoyer</div>
 <div id="toast"></div>
 <script>
@@ -121,8 +157,60 @@ addEventListener('drop',async e=>{e.preventDefault();dragN=0;drop.style.display=
 $('#lf').onsubmit=async e=>{e.preventDefault();$('#le').textContent='';
  try{await api('POST','/api/login',{username:$('#lu').value,password:$('#lp').value,device:'Navigateur',web:true});$('#lp').value='';init()}
  catch(err){$('#le').textContent=err.message==='auth'?'Identifiants invalides':err.message}};
-$('#logout').onclick=async()=>{await api('POST','/api/logout').catch(()=>{});show(false)};
-async function init(){try{const m=await api('GET','/api/me');$('#usage').textContent=m.username+' · '+size(m.bytes);load()}catch(e){show(false)}}
+$('#logout').onclick=async()=>{await api('POST','/api/logout').catch(()=>{});$('#admin').hidden=true;$('#files').hidden=false;show(false)};
+async function init(){try{const m=await api('GET','/api/me');me=m;$('#usage').textContent=m.username+(m.root&&m.root!==m.username?' · 📁 '+m.root:'')+' · '+size(m.bytes);$('#adm').hidden=!m.admin;load()}catch(e){show(false)}}
+// ---------- admin: users & folders ----------
+let me={},editing=null,folders=[];
+function view(admin){$('#files').hidden=admin;$('#admin').hidden=!admin;$('#adm').classList.toggle('on',admin);if(admin)loadUsers();else load()}
+$('#adm').onclick=()=>view($('#admin').hidden);
+function ago(ms){if(!ms)return'jamais';const m=(Date.now()-ms)/60000;if(m<60)return'< 1 h';if(m<1440)return Math.round(m/60)+' h';return Math.round(m/1440)+' j'}
+async function loadUsers(){
+ let list;try{list=await api('GET','/api/admin/users')}catch(e){if(e.message!=='auth')toast(e.message);return}
+ $('#users').innerHTML=list.map(u=>'<tr data-u="'+esc(u.username)+'">'+
+  '<td class="n">👤 '+esc(u.username)+(u.admin?'<span class="tag acc">admin</span>':'')+(u.username===me.username?'<span class="tag">vous</span>':'')+'</td>'+
+  '<td class="f">📁 <b>'+esc(u.root)+'</b></td>'+
+  '<td class="m" title="appareils connectés">'+u.devices+' app.</td><td class="m" title="dernière activité">'+ago(u.lastSeen)+'</td>'+
+  '<td class="a"><button data-a="edit" title="Modifier">✎</button>'+(u.username===me.username?'':'<button data-a="del" title="Supprimer">🗑</button>')+'</td></tr>').join('')}
+$('#users').onclick=async e=>{const tr=e.target.closest('tr'),a=e.target.dataset.a;if(!tr||!a)return;const n=tr.dataset.u;
+ if(a==='edit'){const list=await api('GET','/api/admin/users');openUser(list.find(u=>u.username===n))}
+ if(a==='del'&&confirm('Supprimer le compte « '+n+' » ?\nSes fichiers restent sur le serveur.')){try{await api('DELETE','/api/admin/users/'+encodeURIComponent(n));toast('Compte supprimé');loadUsers()}catch(err){toast(err.message)}}};
+$('#uadd').onclick=()=>openUser(null);
+$('#uc').onclick=()=>$('#ud').close();
+async function openUser(u){
+ editing=u;$('#ue').textContent='';$('#uf').reset();
+ $('#ut').textContent=u?'Modifier « '+u.username+' »':'Nouvel utilisateur';
+ $('#unl').hidden=!!u;$('#un').required=!u;$('#up2').required=!u;
+ $('#uph').textContent=u?'(laisser vide pour ne pas changer ; déconnecte ses appareils)':'(8 caractères minimum)';
+ $('#ua').checked=!!(u&&u.admin);$('#ua').disabled=!!(u&&u.username===me.username);
+ try{folders=await api('GET','/api/admin/folders')}catch(e){folders=[]}
+ renderPicker(u?u.root:'');$('#ud').showModal();if(!u)$('#un').focus()}
+function renderPicker(cur){
+ const own=!editing;let h='';
+ if(own)h+='<label><input type="radio" name="pk" value=""'+(cur===''?' checked':'')+'><span class="nm">Dossier personnel<small>un dossier au nom de l\'utilisateur</small></span></label>';
+ for(const f of folders){const who=f.users.filter(x=>!editing||x!==editing.username);
+  h+='<label><input type="radio" name="pk" value="'+esc(f.name)+'"'+(f.name===cur?' checked':'')+'><span class="nm">📁 '+esc(f.name)+
+  '<small>'+(who.length?'partagé avec '+who.map(esc).join(', '):'aucun autre utilisateur')+' · '+f.files+' fichier(s), '+size(f.bytes)+'</small></span></label>'}
+ h+='<label><input type="radio" name="pk" value="//new"><span class="nm">Nouveau dossier<input type="text" id="pkn" placeholder="ex. famille" autocomplete="off"></span></label>';
+ $('#pk').innerHTML=h;pickHint()}
+$('#pk').onchange=pickHint;
+$('#pk').oninput=e=>{if(e.target.id==='pkn'){$('#pk').querySelector('input[value="//new"]').checked=true;pickHint()}};
+function picked(){const r=$('#pk').querySelector('input[name=pk]:checked');if(!r)return null;return r.value==='//new'?$('#pkn').value.trim():r.value}
+function pickHint(){
+ for(const l of $('#pk').querySelectorAll('label'))l.classList.toggle('sel',l.querySelector('input[name=pk]').checked);
+ const p=picked();let t='';
+ if(editing&&p&&p!==editing.root)t='⚠ Ses appareils resynchroniseront le nouveau dossier ; leurs fichiers locaux y seront fusionnés (aucune suppression). L\'ancien dossier reste sur le serveur.';
+ else if(p&&!folders.some(f=>f.name===p)&&p!=='')t='Le dossier sera créé.';
+ $('#pkh').textContent=t}
+$('#uf').onsubmit=async e=>{e.preventDefault();$('#ue').textContent='';
+ const root=picked();if(root===null){$('#ue').textContent='Choisissez un dossier';return}
+ if($('#pk').querySelector('input[value="//new"]').checked&&!root){$('#ue').textContent='Nommez le nouveau dossier';return}
+ const pw=$('#up2').value;
+ try{
+  if(!editing){await api('POST','/api/admin/users',{username:$('#un').value.trim(),password:pw,admin:$('#ua').checked,root});toast('Utilisateur créé')}
+  else{const b={};if(pw)b.password=pw;if($('#ua').checked!==editing.admin)b.admin=$('#ua').checked;if(root!==editing.root)b.root=root;
+   if(Object.keys(b).length)await api('PATCH','/api/admin/users/'+encodeURIComponent(editing.username),b);toast('Enregistré')}
+  $('#ud').close();loadUsers();if(editing&&editing.username===me.username)init()
+ }catch(err){if(err.message!=='auth')$('#ue').textContent=err.message}};
 init();
 </script>
 </body>
