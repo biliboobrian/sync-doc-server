@@ -61,6 +61,11 @@ func NewServer(cfg Config) (*Server, error) {
 	if err := db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM files`).Scan(&s.seq); err != nil {
 		return nil, err
 	}
+	if s.seq == 0 {
+		// Never hand out cursor 0 after a sync: since=0 must only ever mean "I know
+		// nothing", which the root-change detection relies on.
+		s.seq = 1
+	}
 	if n, err := db.countUsers(); err == nil && n == 0 {
 		if cfg.AdminUser != "" && cfg.AdminPassword != "" {
 			if err := db.createUser(cfg.AdminUser, cfg.AdminPassword, true, ""); err != nil {

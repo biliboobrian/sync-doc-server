@@ -224,6 +224,26 @@ func TestRootChangeResyncs(t *testing.T) {
 	}
 }
 
+// On a brand-new server (no file ever), a device must still get a non-zero
+// cursor, otherwise a later root change could not be told from a fresh start.
+func TestRootChangeOnEmptyServer(t *testing.T) {
+	admin := setup(t)
+	admin.do("POST", "/api/admin/users", jsonBody(map[string]any{"username": "bob", "password": "password123"}), nil)
+	bob := login(t, admin.base, "bob", "password123")
+	var ch changesFull
+	bob.do("GET", "/api/changes?since=0", nil, &ch)
+	if ch.Cursor == 0 {
+		t.Fatal("cursor 0 handed out")
+	}
+	admin.do("PATCH", "/api/admin/users/bob", jsonBody(map[string]any{"root": "famille"}), nil)
+	cur := ch.Cursor
+	ch = changesFull{}
+	bob.do("GET", "/api/changes?since="+itoa(cur), nil, &ch)
+	if !ch.RootChanged {
+		t.Fatalf("root change not reported: %+v", ch)
+	}
+}
+
 func TestIndexExistingFolder(t *testing.T) {
 	admin := setup(t)
 	dir := filepath.Join(admin.dir, "files", "archives", "2024")
