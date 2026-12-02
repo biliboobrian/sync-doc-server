@@ -15,6 +15,7 @@ type client struct {
 	t     *testing.T
 	base  string
 	token string
+	dir   string // server data directory
 }
 
 func (c *client) do(method, path string, body io.Reader, out any) int {
@@ -54,7 +55,7 @@ func setup(t *testing.T) *client {
 	}
 	ts := httptest.NewServer(s)
 	t.Cleanup(func() { ts.Close(); s.db.Close() })
-	c := &client{t: t, base: ts.URL}
+	c := &client{t: t, base: ts.URL, dir: cfg.DataDir}
 	var lr struct{ Token string }
 	if code := c.do("POST", "/api/login", jsonBody(map[string]string{"username": "alice", "password": "password123"}), &lr); code != 200 {
 		t.Fatalf("login: %d", code)

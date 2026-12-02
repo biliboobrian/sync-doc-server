@@ -63,7 +63,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if n, err := db.countUsers(); err == nil && n == 0 {
 		if cfg.AdminUser != "" && cfg.AdminPassword != "" {
-			if err := db.createUser(cfg.AdminUser, cfg.AdminPassword, true); err != nil {
+			if err := db.createUser(cfg.AdminUser, cfg.AdminPassword, true, ""); err != nil {
 				return nil, fmt.Errorf("create admin user: %w", err)
 			}
 			log.Printf("created admin user %q", cfg.AdminUser)
@@ -73,6 +73,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s.routes()
 	go s.trashPurgeLoop()
+	go s.indexAllRoots()
 	return s, nil
 }
 
@@ -99,6 +100,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/shares", s.auth(s.handleCreateShare))
 	m.HandleFunc("DELETE /api/shares/{token}", s.auth(s.handleDeleteShare))
 	m.HandleFunc("GET /s/{token}", s.handlePublicShare)
+	s.adminRoutes()
 }
 
 // ---------- helpers ----------
@@ -144,7 +146,9 @@ func cleanPath(p string) (string, error) {
 	return p, nil
 }
 
-func (s *Server) userRoot(u *User) string { return filepath.Join(s.cfg.DataDir, "files", u.Name) }
+func (s *Server) userRoot(u *User) string { return s.rootDir(u.Root) }
+
+func (s *Server) rootDir(root string) string { return filepath.Join(s.cfg.DataDir, "files", root) }
 
 func (s *Server) abs(u *User, p string) string {
 	return filepath.Join(s.userRoot(u), filepath.FromSlash(p))
@@ -228,7 +232,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if len(device) > 100 {
 		device = device[:100]
 	}
-	tok, err := s.db.createToken(u.ID, device)
+	tok, err := s.db.createToken(u, device)
 	if err != nil {
 		internal(w, err)
 		return
@@ -257,12 +261,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, u *User) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *User) {
-	files, bytes, err := s.db.usage(u.ID)
+	files, bytes, err := s.db.usage(u.Root)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"username": u.Name, "admin": u.Admin, "files": files, "bytes": bytes, "version": version})
+	writeJSON(w, 200, map[string]any{"username": u.Name, "admin": u.Admin, "root": u.Root, "files": files, "bytes": bytes, "version": version})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -289,9 +293,22 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request, u *User) 
 		writeJSON(w, 200, map[string]any{"cursor": 0, "reset": true, "more": false, "changes": []Entry{}})
 		return
 	}
+	if u.tokenHash != "" && u.tokenRoot != u.Root {
+		// An admin moved the user to another root folder: the device's cursor and
+		// local state describe the old one. Ask for a full resync until the device
+		// starts over from 0, then remember that it follows the new root.
+		if since > 0 {
+			writeJSON(w, 200, map[string]any{"cursor": 0, "reset": true, "rootChanged": true, "root": u.Root, "more": false, "changes": []Entry{}})
+			return
+		}
+		if err := s.db.setTokenRoot(u.tokenHash, u.Root); err != nil {
+			internal(w, err)
+			return
+		}
+	}
 
-	notified := s.hub.wait(u.ID)
-	list, err := s.db.changes(u.ID, since, limit)
+	notified := s.hub.wait(u.Root)
+	list, err := s.db.changes(u.Root, since, limit)
 	if err != nil {
 		internal(w, err)
 		return
@@ -302,7 +319,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request, u *User) 
 		select {
 		case <-notified:
 			time.Sleep(150 * time.Millisecond) // let bursts settle
-			if list, err = s.db.changes(u.ID, since, limit); err != nil {
+			if list, err = s.db.changes(u.Root, since, limit); err != nil {
 				internal(w, err)
 				return
 			}
@@ -327,7 +344,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	if p != "" {
-		e, err := getEntry(s.db, u.ID, p)
+		e, err := getEntry(s.db, u.Root, p)
 		if err != nil {
 			internal(w, err)
 			return
@@ -337,7 +354,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request, u *User) {
 			return
 		}
 	}
-	list, err := s.db.children(u.ID, p)
+	list, err := s.db.children(u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -351,7 +368,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	e, err := getEntry(s.db, u.ID, p)
+	e, err := getEntry(s.db, u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -387,7 +404,7 @@ func (s *Server) ensureParents(tx *sql.Tx, u *User, p string) error {
 	parts := strings.Split(p, "/")
 	for i := 1; i < len(parts); i++ {
 		anc := strings.Join(parts[:i], "/")
-		e, err := getEntry(tx, u.ID, anc)
+		e, err := getEntry(tx, u.Root, anc)
 		if err != nil {
 			return err
 		}
@@ -400,7 +417,7 @@ func (s *Server) ensureParents(tx *sql.Tx, u *User, p string) error {
 		if err := os.MkdirAll(s.abs(u, anc), 0o750); err != nil {
 			return err
 		}
-		if err := putEntry(tx, u.ID, &Entry{Path: anc, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}); err != nil {
+		if err := putEntry(tx, u.Root, &Entry{Path: anc, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}); err != nil {
 			return err
 		}
 	}
@@ -413,7 +430,7 @@ func (s *Server) toTrash(u *User, p string) error {
 	if s.cfg.TrashDays <= 0 {
 		return os.RemoveAll(src)
 	}
-	dst := filepath.Join(s.cfg.DataDir, "trash", u.Name, time.Now().UTC().Format("20060102-150405.000"), filepath.FromSlash(p))
+	dst := filepath.Join(s.cfg.DataDir, "trash", u.Root, time.Now().UTC().Format("20060102-150405.000"), filepath.FromSlash(p))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return err
 	}
@@ -470,7 +487,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -523,7 +540,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 	mt := time.UnixMilli(mtime)
 	_ = os.Chtimes(dst, mt, mt)
 	e := &Entry{Path: p, Size: size, Mtime: mtime, Hash: hash, Seq: s.nextSeq()}
-	if err := putEntry(tx, u.ID, e); err != nil {
+	if err := putEntry(tx, u.Root, e); err != nil {
 		internal(w, err)
 		return
 	}
@@ -531,7 +548,7 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify(u.Root)
 	code := 200
 	if !live {
 		code = 201
@@ -549,7 +566,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -569,7 +586,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	defer tx.Rollback()
 	if cur.Dir {
-		desc, err := descendants(tx, u.ID, p)
+		desc, err := descendants(tx, u.Root, p)
 		if err != nil {
 			internal(w, err)
 			return
@@ -577,14 +594,14 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		for i := len(desc) - 1; i >= 0; i-- { // children before parents
 			d := desc[i]
 			d.Deleted, d.Seq = true, s.nextSeq()
-			if err := putEntry(tx, u.ID, &d); err != nil {
+			if err := putEntry(tx, u.Root, &d); err != nil {
 				internal(w, err)
 				return
 			}
 		}
 	}
 	cur.Deleted, cur.Seq = true, s.nextSeq()
-	if err := putEntry(tx, u.ID, cur); err != nil {
+	if err := putEntry(tx, u.Root, cur); err != nil {
 		internal(w, err)
 		return
 	}
@@ -596,7 +613,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify(u.Root)
 	writeJSON(w, 200, cur)
 }
 
@@ -615,7 +632,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := getEntry(s.db, u.ID, p)
+	cur, err := getEntry(s.db, u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -647,7 +664,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	e := &Entry{Path: p, Dir: true, Mtime: nowMs(), Seq: s.nextSeq()}
-	if err := putEntry(tx, u.ID, e); err != nil {
+	if err := putEntry(tx, u.Root, e); err != nil {
 		internal(w, err)
 		return
 	}
@@ -655,7 +672,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify(u.Root)
 	writeJSON(w, 201, e)
 }
 
@@ -676,7 +693,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, err := getEntry(s.db, u.ID, from)
+	src, err := getEntry(s.db, u.Root, from)
 	if err != nil {
 		internal(w, err)
 		return
@@ -685,7 +702,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	dst, err := getEntry(s.db, u.ID, to)
+	dst, err := getEntry(s.db, u.Root, to)
 	if err != nil {
 		internal(w, err)
 		return
@@ -710,7 +727,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	var desc []Entry
 	if src.Dir {
-		if desc, err = descendants(tx, u.ID, from); err != nil {
+		if desc, err = descendants(tx, u.Root, from); err != nil {
 			internal(w, err)
 			return
 		}
@@ -720,14 +737,14 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	// of downloading it again.
 	ne := *src
 	ne.Path, ne.Seq = to, s.nextSeq()
-	if err := putEntry(tx, u.ID, &ne); err != nil {
+	if err := putEntry(tx, u.Root, &ne); err != nil {
 		internal(w, err)
 		return
 	}
 	for _, d := range desc {
 		n := d
 		n.Path, n.Seq = to+d.Path[len(from):], s.nextSeq()
-		if err := putEntry(tx, u.ID, &n); err != nil {
+		if err := putEntry(tx, u.Root, &n); err != nil {
 			internal(w, err)
 			return
 		}
@@ -735,13 +752,13 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 	for i := len(desc) - 1; i >= 0; i-- {
 		d := desc[i]
 		d.Deleted, d.Seq = true, s.nextSeq()
-		if err := putEntry(tx, u.ID, &d); err != nil {
+		if err := putEntry(tx, u.Root, &d); err != nil {
 			internal(w, err)
 			return
 		}
 	}
 	src.Deleted, src.Seq = true, s.nextSeq()
-	if err := putEntry(tx, u.ID, src); err != nil {
+	if err := putEntry(tx, u.Root, src); err != nil {
 		internal(w, err)
 		return
 	}
@@ -754,7 +771,7 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request, u *User) {
 		internal(w, err)
 		return
 	}
-	s.hub.notify(u.ID)
+	s.hub.notify(u.Root)
 	writeJSON(w, 200, ne)
 }
 
@@ -787,7 +804,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request, u *Us
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	e, err := getEntry(s.db, u.ID, p)
+	e, err := getEntry(s.db, u.Root, p)
 	if err != nil {
 		internal(w, err)
 		return
@@ -827,7 +844,7 @@ func (s *Server) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Lien invalide ou expiré", 404)
 		return
 	}
-	e, err := getEntry(s.db, u.ID, sh.Path)
+	e, err := getEntry(s.db, u.Root, sh.Path)
 	if err != nil {
 		internal(w, err)
 		return
@@ -870,13 +887,13 @@ func (s *Server) purgeTrash() {
 
 type Hub struct {
 	mu sync.Mutex
-	ch map[int64]chan struct{}
+	ch map[string]chan struct{}
 }
 
-func newHub() *Hub { return &Hub{ch: map[int64]chan struct{}{}} }
+func newHub() *Hub { return &Hub{ch: map[string]chan struct{}{}} }
 
-// wait returns a channel closed at the next change of the user's files.
-func (h *Hub) wait(uid int64) <-chan struct{} {
+// wait returns a channel closed at the next change in a root folder.
+func (h *Hub) wait(uid string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c, ok := h.ch[uid]
@@ -887,7 +904,7 @@ func (h *Hub) wait(uid int64) <-chan struct{} {
 	return c
 }
 
-func (h *Hub) notify(uid int64) {
+func (h *Hub) notify(uid string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c, ok := h.ch[uid]; ok {
